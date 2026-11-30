@@ -42,16 +42,17 @@ export class InboundWaiter {
   private disposed = false
 
   /** Wakes all waiting callers with all unread messages and unshown questions in the inbox. */
-  notify(entry: InboxEntry, inbox: Inbox): void {
+  notify(_entry: InboxEntry, inbox: Inbox): void {
     if (this.waiters.size === 0) {
       return
     }
     const batch = inbox.read()
     const freshQuestions = batch.questions.filter((q) => !q.shown)
-    const questions = freshQuestions.length > 0 ? freshQuestions : entry.kind === 'ask' ? [entry] : []
-    const messages = batch.messages.length > 0 ? batch.messages : entry.kind === 'message' ? [entry] : []
-    inbox.markShown(questions)
-    const result = formatEntries(questions, messages, batch.more)
+    if (freshQuestions.length === 0 && batch.messages.length === 0) {
+      return
+    }
+    inbox.markShown(freshQuestions)
+    const result = formatEntries(freshQuestions, batch.messages, batch.more)
     for (const waiter of this.waiters) {
       clearTimeout(waiter.timer)
       this.waiters.delete(waiter)
@@ -96,6 +97,13 @@ export class InboundWaiter {
       return { content: [{ type: 'text', text }], isError: true }
     }
 
+    if (this.disposed) {
+      return {
+        content: [{ type: 'text', text: 'not_connected: the Skaile MCP server is shutting down.' }],
+        isError: true,
+      }
+    }
+
     // If unshown questions or unread messages are already buffered, return them immediately.
     const existing = inbox.read()
     const freshQuestions = existing.questions.filter((q) => !q.shown)
@@ -105,20 +113,19 @@ export class InboundWaiter {
     }
 
     return new Promise<ToolResult>((resolve) => {
-      const waiter: Waiter = {
-        resolve,
-        timer: setTimeout(() => {
-          this.waiters.delete(waiter)
-          resolve({
-            content: [
-              {
-                type: 'text',
-                text: `No incoming Skaile questions or messages arrived within ${timeoutSeconds}s. Call wait_for_skaile_message again to keep listening.`,
-              },
-            ],
-          })
-        }, timeoutSeconds * 1000),
-      }
+      const timer = setTimeout(() => {
+        this.waiters.delete(waiter)
+        resolve({
+          content: [
+            {
+              type: 'text',
+              text: `No incoming Skaile questions or messages arrived within ${timeoutSeconds}s. Call wait_for_skaile_message again to keep listening.`,
+            },
+          ],
+        })
+      }, timeoutSeconds * 1000)
+      timer.unref?.()
+      const waiter: Waiter = { resolve, timer }
       this.waiters.add(waiter)
     })
   }

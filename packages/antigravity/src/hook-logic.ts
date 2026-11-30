@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configDir, type InboxState, isAlive } from '@skaile/harness-core'
 
 export type PreInvocationInput = {
-  conversationId?: string
+  conversationId?: unknown
 }
 
 export type PreInvocationOutput = {
@@ -11,9 +12,9 @@ export type PreInvocationOutput = {
 }
 
 export type StopInput = {
-  conversationId?: string
-  terminationReason?: string
-  continuationActive?: boolean
+  conversationId?: unknown
+  terminationReason?: unknown
+  continuationActive?: unknown
 }
 
 export type StopOutput = {
@@ -21,28 +22,63 @@ export type StopOutput = {
   reason?: string
 }
 
-function sanitizeConversationId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 128)
-}
+const MAX_SEEN_ENTRIES = 50
+const SEEN_FILE = 'antigravity-hook-seen.json'
 
-function seenMarkerPath(conversationId: string, dir: string): string {
-  return join(dir, `hook-seen-${sanitizeConversationId(conversationId)}.txt`)
-}
+type SeenEntry = { stamp: string; at: number }
+type SeenMap = Record<string, SeenEntry>
 
-function readSeenStamp(conversationId: string, dir: string): string | null {
+function readSeenMap(dir: string): SeenMap {
   try {
-    return readFileSync(seenMarkerPath(conversationId, dir), 'utf8').trim() || null
+    const parsed = JSON.parse(readFileSync(join(dir, SEEN_FILE), 'utf8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return Object.create(null) as SeenMap
+    }
+    const out: SeenMap = Object.create(null) as SeenMap
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (value && typeof value === 'object' && typeof (value as SeenEntry).stamp === 'string') {
+        out[key] = {
+          stamp: (value as SeenEntry).stamp,
+          at: typeof (value as SeenEntry).at === 'number' ? (value as SeenEntry).at : 0,
+        }
+      }
+    }
+    return out
   } catch {
-    return null
+    return Object.create(null) as SeenMap
   }
 }
 
-function writeSeenStamp(conversationId: string, stamp: string, dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const path = seenMarkerPath(conversationId, dir)
-  const temp = `${path}.${process.pid}.tmp`
-  writeFileSync(temp, `${stamp}\n`, { mode: 0o600 })
-  renameSync(temp, path)
+function recordSeenStamp(key: string, stamp: string, dir: string): boolean {
+  const map = readSeenMap(dir)
+  if (Object.hasOwn(map, key) && map[key]?.stamp === stamp) {
+    return true
+  }
+  map[key] = { stamp, at: Date.now() }
+  const entries = Object.entries(map)
+  if (entries.length > MAX_SEEN_ENTRIES) {
+    entries.sort((a, b) => b[1].at - a[1].at)
+    const pruned: SeenMap = Object.create(null) as SeenMap
+    for (const [k, v] of entries.slice(0, MAX_SEEN_ENTRIES)) {
+      pruned[k] = v
+    }
+    writeSeenMap(pruned, dir)
+  } else {
+    writeSeenMap(map, dir)
+  }
+  return false
+}
+
+function writeSeenMap(map: SeenMap, dir: string): void {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const path = join(dir, SEEN_FILE)
+    const temp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+    writeFileSync(temp, `${JSON.stringify(map)}\n`, { mode: 0o600 })
+    renameSync(temp, path)
+  } catch {
+    // Best effort: never fail a hook on state write error.
+  }
 }
 
 function reminderText(state: InboxState): string {
@@ -55,7 +91,7 @@ function reminderText(state: InboxState): string {
 }
 
 /**
- * Computes the Antigravity PreInvocation hook response. Deduplicates by `state.updatedAt` per
+ * Computes the Antigravity PreInvocation hook response. Deduplicates by inbox state stamp per
  * conversation so injected system messages are not repeated on every turn.
  */
 export function evaluatePreInvocation(
@@ -69,15 +105,9 @@ export function evaluatePreInvocation(
   }
   const dir = options.dir ?? configDir()
   const stamp = `${state.pid}:${state.updatedAt}:${state.questions}:${state.messages}`
-  if (input.conversationId) {
-    if (readSeenStamp(input.conversationId, dir) === stamp) {
-      return {}
-    }
-    try {
-      writeSeenStamp(input.conversationId, stamp, dir)
-    } catch {
-      // Best effort: still inject once even if marker write fails.
-    }
+  const convId = typeof input?.conversationId === 'string' ? input.conversationId.trim() : ''
+  if (convId && recordSeenStamp(`pre:${convId}`, stamp, dir)) {
+    return {}
   }
   return {
     injectSteps: [{ systemMessage: { systemMessage: reminderText(state) } }],
@@ -88,22 +118,28 @@ const NORMAL_STOP_REASONS = new Set(['NO_TOOL_CALL', 'model_stop'])
 
 /**
  * Computes the Antigravity Stop hook response. If unanswered Skaile questions arrived during this
- * turn and the agent is stopping normally, asks it to continue once and answer them. Respects
- * `continuationActive` so it never loops.
+ * turn and the agent is stopping normally, asks it to continue once per inbox update and answer
+ * them. Respects `continuationActive` and deduplicates per conversation so it never loops or nags.
  */
 export function evaluateStop(
   input: StopInput,
   state: InboxState | null,
-  options: { alive?: (pid: number) => boolean } = {},
+  options: { dir?: string; alive?: (pid: number) => boolean } = {},
 ): StopOutput {
   const alive = options.alive ?? isAlive
-  if (input.continuationActive) {
+  if (input?.continuationActive === true) {
     return {}
   }
-  if (input.terminationReason && !NORMAL_STOP_REASONS.has(input.terminationReason)) {
+  if (typeof input?.terminationReason === 'string' && !NORMAL_STOP_REASONS.has(input.terminationReason)) {
     return {}
   }
   if (!state || !alive(state.pid) || state.questions <= 0) {
+    return {}
+  }
+  const dir = options.dir ?? configDir()
+  const stamp = `${state.pid}:${state.updatedAt}:${state.questions}`
+  const convId = typeof input?.conversationId === 'string' ? input.conversationId.trim() : ''
+  if (convId && recordSeenStamp(`stop:${convId}`, stamp, dir)) {
     return {}
   }
   const noun = state.questions === 1 ? 'question' : 'questions'

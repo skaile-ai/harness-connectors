@@ -139,24 +139,34 @@ describe('Antigravity PreInvocation and Stop hooks', () => {
     expect(third.injectSteps?.[0]?.systemMessage.systemMessage).toContain('1 unanswered question and 1 unread message')
   })
 
-  it('continues once on Stop when open questions exist, and never loops', () => {
+  it('continues once on Stop when open questions exist, deduplicates across turns, and never loops', () => {
+    const dir = tempDir('skaile-agy-stop-')
     const state = { questions: 2, messages: 0, pid: process.pid, updatedAt: '2026-12-01T00:00:00.000Z' }
 
-    expect(evaluateStop({ terminationReason: 'NO_TOOL_CALL' }, state, { alive: () => true })).toMatchObject({
-      decision: 'continue',
-    })
+    expect(
+      evaluateStop({ conversationId: 'conv-1', terminationReason: 'NO_TOOL_CALL' }, state, { dir, alive: () => true }),
+    ).toMatchObject({ decision: 'continue' })
+    // Same unanswered state on a later turn in the same conversation -> does not nag repeatedly.
+    expect(
+      evaluateStop({ conversationId: 'conv-1', terminationReason: 'NO_TOOL_CALL' }, state, { dir, alive: () => true }),
+    ).toEqual({})
     // Never loops when continuationActive is true.
     expect(
-      evaluateStop({ terminationReason: 'NO_TOOL_CALL', continuationActive: true }, state, { alive: () => true }),
+      evaluateStop({ conversationId: 'conv-2', terminationReason: 'NO_TOOL_CALL', continuationActive: true }, state, {
+        dir,
+        alive: () => true,
+      }),
     ).toEqual({})
     // Never blocks user cancellation or errors.
-    expect(evaluateStop({ terminationReason: 'USER_CANCELED' }, state, { alive: () => true })).toEqual({})
+    expect(
+      evaluateStop({ conversationId: 'conv-2', terminationReason: 'USER_CANCELED' }, state, { dir, alive: () => true }),
+    ).toEqual({})
     // Messages without open questions do not force continuation.
     expect(
       evaluateStop(
-        { terminationReason: 'NO_TOOL_CALL' },
+        { conversationId: 'conv-2', terminationReason: 'NO_TOOL_CALL' },
         { ...state, questions: 0, messages: 3 },
-        { alive: () => true },
+        { dir, alive: () => true },
       ),
     ).toEqual({})
   })
