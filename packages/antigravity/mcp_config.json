@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "skaile": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/dist/mcp-server.cjs"],
+      "timeoutSeconds": -1,
+      "tools": {
+        "wait_for_skaile_message": {
+          "background": "always"
+        }
+      }
+    }
+  }
+}
