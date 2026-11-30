@@ -3,7 +3,8 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import type { SkaileClient } from './client.js'
 import { describeEntry, type Inbox, type InboxEntry } from './inbox.js'
 import { callTool, TOOL_DEFINITIONS } from './tools.js'
-import { CLIENT_VERSION } from './version.js'
+
+const DEFAULT_CLIENT_VERSION = '0.1.0'
 
 /** The Claude Code notification that pushes an event into the running session (Claude Code "channels"). */
 export const CHANNEL_NOTIFICATION = 'notifications/claude/channel'
@@ -31,6 +32,9 @@ export type McpServerOptions = {
   client: SkaileClient | null
   configError?: string
   inbox: Inbox
+  clientVersion?: string
+  /** Advertises Claude Code's experimental `claude/channel` capability. Defaults to true. */
+  enableClaudeChannel?: boolean
 }
 
 /**
@@ -40,12 +44,16 @@ export type McpServerOptions = {
  */
 export function createMcpServer(options: McpServerOptions): Server {
   const { client, inbox } = options
+  const enableClaudeChannel = options.enableClaudeChannel ?? true
   const server = new Server(
-    { name: 'skaile', version: CLIENT_VERSION },
+    { name: 'skaile', version: options.clientVersion ?? DEFAULT_CLIENT_VERSION },
     {
       // `experimental['claude/channel']` makes Claude Code listen for channel notifications,
       // when it was started with `--channels`.
-      capabilities: { tools: {}, experimental: { 'claude/channel': {} } },
+      capabilities: {
+        tools: {},
+        ...(enableClaudeChannel ? { experimental: { 'claude/channel': {} } } : {}),
+      },
       instructions: SERVER_INSTRUCTIONS,
     },
   )

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { configDir, realHome } from './paths.js'
+import { assertValidProfileName, DEFAULT_PROFILE } from './profiles.js'
 
 /**
  * A remote-agent token: `skr_` and the base64url of 32 random bytes. The charset check also
@@ -10,12 +11,12 @@ import { configDir, realHome } from './paths.js'
 export const TOKEN_PATTERN = /^skr_[A-Za-z0-9_-]{20,256}$/
 
 const KEYCHAIN_SERVICE = 'skaile-harness'
-const KEYCHAIN_ACCOUNT = 'default'
-const KEYCHAIN_LABEL = 'Skaile remote agent token'
 
 export type TokenLocation = 'keychain' | 'file'
 
 export interface TokenStore {
+  /** The profile this store reads/writes, when profile-scoped. */
+  readonly profile?: string
   /** The stored token, or null. Never throws for a missing or unreadable store. */
   read(): Promise<string | null>
   /** Stores the token, in the OS keychain when one works, else in the 0600 file. */
@@ -32,6 +33,8 @@ export type RunResult = { code: number; stdout: string }
 export type Runner = (command: string, args: string[], input: string) => Promise<RunResult>
 
 export type TokenStoreOptions = {
+  /** Connection profile name. Defaults to `'default'`. */
+  profile?: string
   platform?: NodeJS.Platform
   home?: string
   run?: Runner
@@ -41,14 +44,22 @@ export function isValidToken(token: string): boolean {
   return TOKEN_PATTERN.test(token)
 }
 
+export function keychainAccountFor(profile: string): string {
+  return profile === DEFAULT_PROFILE ? DEFAULT_PROFILE : `profile:${profile}`
+}
+
 export function createTokenStore(options: TokenStoreOptions = {}): TokenStore {
+  const profile = assertValidProfileName(options.profile ?? DEFAULT_PROFILE)
   const platform = options.platform ?? process.platform
   const run = options.run ?? runProgram
-  const dir = configDir(options.home ?? realHome())
+  const baseDir = configDir(options.home ?? realHome())
+  const dir = profile === DEFAULT_PROFILE ? baseDir : join(baseDir, 'profiles', profile)
   const file = join(dir, 'token')
-  const keychain = keychainFor(platform, run)
+  const keychain = keychainFor(platform, run, profile)
 
   return {
+    profile,
+
     async read() {
       const fromKeychain = keychain ? await keychain.read().catch(() => null) : null
       if (fromKeychain && isValidToken(fromKeychain)) {
@@ -92,14 +103,12 @@ type Keychain = {
   clear(): Promise<void>
 }
 
-function keychainFor(platform: NodeJS.Platform, run: Runner): Keychain | null {
+function keychainFor(platform: NodeJS.Platform, run: Runner, profile: string): Keychain | null {
+  const account = keychainAccountFor(profile)
+  const label = profile === DEFAULT_PROFILE ? 'Skaile remote agent token' : `Skaile remote agent token (${profile})`
   if (platform === 'darwin') {
     const read = async () => {
-      const result = await run(
-        'security',
-        ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT, '-w'],
-        '',
-      )
+      const result = await run('security', ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account, '-w'], '')
       return result.code === 0 ? result.stdout.trim() || null : null
     }
     return {
@@ -107,17 +116,17 @@ function keychainFor(platform: NodeJS.Platform, run: Runner): Keychain | null {
       read,
       async write(token) {
         // `security -i` reads its command from stdin, so the token is not in any process's argv.
-        const command = `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${KEYCHAIN_ACCOUNT} -l "${KEYCHAIN_LABEL}" -w ${token}\n`
+        const command = `add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${account} -l "${label}" -w ${token}\n`
         const result = await run('security', ['-i'], command)
         return result.code === 0 && (await read()) === token
       },
       async clear() {
-        await run('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT], '')
+        await run('security', ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', account], '')
       },
     }
   }
   if (platform === 'linux') {
-    const attributes = ['service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT]
+    const attributes = ['service', KEYCHAIN_SERVICE, 'account', account]
     const read = async () => {
       const result = await run('secret-tool', ['lookup', ...attributes], '')
       return result.code === 0 ? result.stdout.trim() || null : null
@@ -127,7 +136,7 @@ function keychainFor(platform: NodeJS.Platform, run: Runner): Keychain | null {
       read,
       async write(token) {
         // secret-tool reads the secret from stdin when it is not a terminal.
-        const result = await run('secret-tool', ['store', `--label=${KEYCHAIN_LABEL}`, ...attributes], token)
+        const result = await run('secret-tool', ['store', `--label=${label}`, ...attributes], token)
         return result.code === 0 && (await read()) === token
       },
       async clear() {

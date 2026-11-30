@@ -1,21 +1,23 @@
 // First: checks the Node version before anything else loads.
 import './node-version.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { readSavedApiUrl } from './config.js'
-import { startPlugin } from './plugin.js'
-import { createTokenStore } from './token-store.js'
+import { startPlugin } from '@skaile/harness-core'
+import { CLIENT_VERSION, HARNESS_KIND } from './version.js'
 
 /**
  * The plugin's stdio MCP server. Claude Code starts one per session; once a tool needs it, it
- * holds the one connection to Skaile, serves the tools and pushes Skaile's questions and messages into the
+ * resolves this workspace's bound Skaile connection profile (fail-closed if unbound), holds the
+ * connection to Skaile, serves the tools and pushes Skaile's questions and messages into the
  * session. stdout is the MCP channel, so logs go to stderr.
  */
 async function main(): Promise<void> {
   const log = (message: string) => process.stderr.write(`[skaile] ${message}\n`)
   const plugin = await startPlugin({
     env: process.env,
-    savedApiUrl: await readSavedApiUrl(),
-    tokens: createTokenStore(),
+    harnessKind: HARNESS_KIND,
+    harnessName: 'Claude Code',
+    clientVersion: CLIENT_VERSION,
+    enableClaudeChannel: true,
     transport: new StdioServerTransport(),
     owner: process.ppid,
     cwd: process.cwd(),

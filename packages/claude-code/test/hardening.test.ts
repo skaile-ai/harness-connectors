@@ -2,29 +2,27 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import type { HarnessChannelFrame } from '@skaile/harness-protocol'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { WebSocketServer } from 'ws'
 import {
   ASK_TIMEOUT_MS,
   ASK_WAKE_ALLOWANCE_MS,
+  describePeer,
+  MAX_INBOUND_MESSAGE_BYTES,
   MAX_REPLIES_PER_MINUTE,
   MAX_RETRY_AFTER_MS,
-  SERVER_ASK_TIMEOUT_MS,
-  SkaileClient,
-  UNAUTHORIZED_GIVE_UP_MS,
-} from '../src/client.js'
-import { isSupportedNodeVersion, MIN_NODE_VERSION } from '../src/node-version.js'
-import { describePeer } from '../src/peers.js'
-import { openLongPoll } from '../src/transport/long-poll.js'
-import { splitPollBatch } from '../src/transport/poll-batch.js'
-import {
-  MAX_INBOUND_MESSAGE_BYTES,
   OpenError,
   type OpenTransport,
+  openLongPoll,
+  openWebSocket,
+  SERVER_ASK_TIMEOUT_MS,
+  SkaileClient,
+  splitPollBatch,
   type TransportEvents,
-} from '../src/transport/types.js'
-import { openWebSocket } from '../src/transport/websocket.js'
+  UNAUTHORIZED_GIVE_UP_MS,
+} from '@skaile/harness-core'
+import type { HarnessChannelFrame } from '@skaile/harness-protocol'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
+import { isSupportedNodeVersion, MIN_NODE_VERSION } from '../src/node-version.js'
 import { type FakeConnection, FakeServer } from './fake-server.js'
 import { MemoryTokenStore, TOKEN } from './helpers.js'
 

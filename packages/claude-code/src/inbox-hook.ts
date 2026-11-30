@@ -1,4 +1,4 @@
-import { hookOwners, inboxReminder, readInboxState } from './inbox-state.js'
+import { hookOwners, inboxReminder, readInboxState } from '@skaile/harness-core'
 
 /**
  * The plugin's UserPromptSubmit hook: when questions or messages from Skaile are waiting, it

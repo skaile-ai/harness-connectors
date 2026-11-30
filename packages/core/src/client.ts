@@ -21,7 +21,9 @@ import type { TokenStore } from './token-store.js'
 import { CLOSE_CONNECTION_LOST, openLongPoll } from './transport/long-poll.js'
 import { OpenError, type OpenTransport, type Transport, type TransportKind } from './transport/types.js'
 import { openWebSocket } from './transport/websocket.js'
-import { CLIENT_VERSION, HARNESS_KIND } from './version.js'
+
+const DEFAULT_HARNESS_KIND = 'claude-code'
+const DEFAULT_CLIENT_VERSION = '0.1.0'
 
 /** The server ends an unanswered ask after A2A_ASK_TIMEOUT_MS (5 min) with `timeout`. */
 export const SERVER_ASK_TIMEOUT_MS = 300_000
@@ -43,6 +45,7 @@ const PREFER_LONG_POLL_MS = 3_600_000
  */
 export type StopReason =
   | 'idle'
+  | 'not_bound'
   | 'in_use'
   | 'replaced'
   | 'revoked'
@@ -70,14 +73,32 @@ export type InboundEvent =
   | { type: 'send'; sessionId: string; text: string; exchangeId?: string }
   | { type: 'closed'; exchangeId: string; code: HarnessChannelErrorCode }
 
-export type ClientOptions = {
+export type ResolvedProfile = {
+  profile: string
   config: Config
+  tokens: TokenStore
+  clientLabel?: string
+}
+
+export type ClientOptions = {
+  config?: Config
   /**
    * Takes questions and messages from Skaile sessions. Returns false to decline an `ask` (the
    * inbox is full). Without it, the client declines every question and drops every message.
    */
   onInbound?: (event: InboundEvent) => boolean
-  tokens: TokenStore
+  tokens?: TokenStore
+  /**
+   * Dynamically resolves the active connection profile (config, token store, label) before
+   * connecting. Returning null fails closed with `not_bound`.
+   */
+  resolveProfile?: () => Promise<ResolvedProfile | null>
+  /** Active profile name, when known statically. */
+  profileName?: string
+  /** Harness identifier sent in `hello.harnessKind` (e.g. `claude-code`, `antigravity`). */
+  harnessKind?: string
+  /** Client version sent in `hello.clientVersion`. */
+  clientVersion?: string
   /** Replaced in tests. */
   openWebSocket?: OpenTransport
   openLongPoll?: OpenTransport
@@ -143,11 +164,12 @@ const MIN_UNAUTHORIZED_REFUSALS = 3
 /** A connection that stayed up this long resets the backoff; a shorter one keeps it growing. */
 export const STABLE_CONNECTION_MS = 60_000
 
-/** How a person tells this Claude Code session apart: the folder it runs in and its process id. */
-export function clientLabelFor(cwd: string, pid: number): string {
+/** How a person tells this session apart: the harness, optional profile, folder and process id. */
+export function clientLabelFor(cwd: string, pid: number, harnessName = 'Claude Code', profile?: string): string {
   // The server refuses control, format, bidi and line-separator characters in the label.
   const folder = basename(cwd).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '') || cwd.slice(0, 1)
-  return `Claude Code in ${folder} (pid ${pid})`.slice(0, HARNESS_CHANNEL_MAX_CLIENT_LABEL_LENGTH)
+  const prefix = profile ? `${harnessName} [${profile}]` : harnessName
+  return `${prefix} in ${folder} (pid ${pid})`.slice(0, HARNESS_CHANNEL_MAX_CLIENT_LABEL_LENGTH)
 }
 
 /**
@@ -161,8 +183,12 @@ export function clientLabelFor(cwd: string, pid: number): string {
  * `reconnect()` and a newly stored token lift that.
  */
 export class SkaileClient {
-  private readonly config: Config
-  private readonly tokens: TokenStore
+  private config: Config | null
+  private tokens: TokenStore | null
+  private readonly resolveProfileFn: (() => Promise<ResolvedProfile | null>) | undefined
+  private profileName: string | null
+  private readonly harnessKind: string
+  private readonly clientVersion: string
   private readonly openWs: OpenTransport
   private readonly openPoll: OpenTransport
   private readonly heartbeatTimeoutMs: number
@@ -174,7 +200,7 @@ export class SkaileClient {
   private readonly stableAfterMs: number
   private readonly log: (message: string) => void
   private readonly onInbound: ((event: InboundEvent) => boolean) | undefined
-  private readonly clientLabel: string | undefined
+  private clientLabel: string | undefined
 
   private status: ConnectionStatus = { state: 'stopped', reason: 'idle', message: IDLE_MESSAGE }
   /**
@@ -207,8 +233,15 @@ export class SkaileClient {
   private readonly pendingAsks = new Map<string, Pending>()
 
   constructor(options: ClientOptions) {
-    this.config = options.config
-    this.tokens = options.tokens
+    if (!options.resolveProfile && (!options.config || !options.tokens)) {
+      throw new Error('SkaileClient requires either resolveProfile or both config and tokens')
+    }
+    this.config = options.config ?? null
+    this.tokens = options.tokens ?? null
+    this.resolveProfileFn = options.resolveProfile
+    this.profileName = options.profileName ?? options.tokens?.profile ?? null
+    this.harnessKind = options.harnessKind ?? DEFAULT_HARNESS_KIND
+    this.clientVersion = options.clientVersion ?? DEFAULT_CLIENT_VERSION
     this.openWs = options.openWebSocket ?? openWebSocket
     this.openPoll = options.openLongPoll ?? openLongPoll
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? HARNESS_CHANNEL_HEARTBEAT_TIMEOUT_MS
@@ -225,6 +258,38 @@ export class SkaileClient {
 
   getStatus(): ConnectionStatus {
     return this.status
+  }
+
+  /** The currently active connection profile name, or null when unbound / anonymous. */
+  getProfile(): string | null {
+    return this.profileName
+  }
+
+  /**
+   * Refreshes the active profile binding from disk/env when `resolveProfile` is configured.
+   * Returns true if a profile is active, false if this workspace is unbound.
+   */
+  private async refreshProfile(): Promise<boolean> {
+    if (!this.resolveProfileFn) {
+      return this.config !== null && this.tokens !== null
+    }
+    const resolved = await this.resolveProfileFn()
+    if (!resolved) {
+      this.profileName = null
+      this.config = null
+      this.tokens = null
+      return false
+    }
+    if (resolved.profile !== this.profileName) {
+      this.stoppedToken = null
+    }
+    this.profileName = resolved.profile
+    this.config = resolved.config
+    this.tokens = resolved.tokens
+    if (resolved.clientLabel !== undefined) {
+      this.clientLabel = resolved.clientLabel
+    }
+    return true
   }
 
   /** The peers from the last `peers_result`, if any. */
@@ -254,13 +319,17 @@ export class SkaileClient {
       if (reason === 'replaced' || reason === 'unsupported_version' || reason === 'closed') {
         throw new SkaileError(reason === 'closed' ? 'not_connected' : reason)
       }
+      if (!(await this.refreshProfile()) || !this.tokens) {
+        this.stop('not_bound', describeError('not_bound'), null)
+        throw new SkaileError('not_bound')
+      }
       const token = await this.tokens.read()
       if (!token) {
         throw new SkaileError('no_token')
       }
-      // revoked, unauthorized, no_token: only a different token can help. idle, in_use: try again
-      // (the holder may be gone), still without taking over.
-      if (reason !== 'idle' && reason !== 'in_use' && token === this.stoppedToken) {
+      // revoked, unauthorized, no_token: only a different token can help. idle, not_bound, in_use:
+      // try again (the holder may be gone or a binding may now exist), still without taking over.
+      if (reason !== 'idle' && reason !== 'not_bound' && reason !== 'in_use' && token === this.stoppedToken) {
         throw new SkaileError(reason === 'no_token' ? 'no_token' : reason)
       }
     }
@@ -449,6 +518,11 @@ export class SkaileClient {
   private async connectOnce(): Promise<void> {
     let token: string | null
     try {
+      if (!(await this.refreshProfile()) || !this.tokens || !this.config) {
+        this.takeoverPending = false
+        this.stop('not_bound', describeError('not_bound'), null)
+        return
+      }
       token = await this.tokens.read()
     } catch (error) {
       // A takeover asked for by a reconnect that never reached the server must not fire later.
@@ -470,8 +544,8 @@ export class SkaileClient {
       type: 'hello',
       id: randomUUID(),
       protocolVersion: HARNESS_CHANNEL_PROTOCOL_VERSION,
-      harnessKind: HARNESS_KIND,
-      clientVersion: CLIENT_VERSION,
+      harnessKind: this.harnessKind,
+      clientVersion: this.clientVersion,
       ...(takeover ? { takeover: true } : {}),
       ...(this.clientLabel ? { clientLabel: this.clientLabel } : {}),
     }
@@ -601,6 +675,9 @@ export class SkaileClient {
 
   /** WebSocket first, long-poll when the WebSocket cannot be reached (a proxy, a firewall). */
   private async open(token: string, hello: HarnessChannelFrame, events: Parameters<OpenTransport>[0]['events']) {
+    if (!this.config) {
+      throw new SkaileError('not_bound')
+    }
     const options = { apiUrl: this.config.apiUrl, token, firstFrame: hello, events }
     const mode = this.config.transport
     if (mode === 'long-poll' || (mode === 'auto' && Date.now() < this.preferLongPollUntil)) {
@@ -979,7 +1056,10 @@ export class SkaileClient {
     // The server ends an ask whose connection dropped with peer_offline; say so at once.
     const status = this.status
     const failure =
-      status.state === 'stopped' && status.reason !== 'closed' && status.reason !== 'no_token'
+      status.state === 'stopped' &&
+      status.reason !== 'closed' &&
+      status.reason !== 'no_token' &&
+      status.reason !== 'not_bound'
         ? new SkaileError(status.reason === 'idle' ? 'not_connected' : status.reason, status.message)
         : new SkaileError(
             'peer_offline',

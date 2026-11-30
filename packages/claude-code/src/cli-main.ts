@@ -1,9 +1,8 @@
 // First: checks the Node version before anything else loads.
 import './node-version.js'
-import { runCli } from './cli.js'
-import { createTokenStore } from './token-store.js'
+import { runCli } from '@skaile/harness-core'
 
-/** Entry point of dist/cli.cjs; the logic is in cli.ts. */
+/** Entry point of dist/cli.cjs; the logic is in @skaile/harness-core. */
 
 function readStdin(): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -61,8 +60,9 @@ runCli(process.argv.slice(2), {
   readStdin,
   readSecretLine,
   write: (text) => process.stdout.write(text),
-  tokens: createTokenStore(),
   cliPath: process.argv[1] ?? 'cli.cjs',
+  cwd: process.cwd(),
+  env: process.env,
 })
   .then((code) => {
     process.exitCode = code
