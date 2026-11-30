@@ -13,7 +13,7 @@ type BindingsFile = {
 
 export type ActiveProfile = {
   profile: string
-  source: 'env' | 'binding'
+  source: 'override' | 'binding'
   boundDir?: string
 }
 
@@ -67,7 +67,7 @@ export async function readBindings(home: string = realHome()): Promise<Record<st
   ) {
     return {}
   }
-  const result: Record<string, string> = {}
+  const result: Record<string, string> = Object.create(null) as Record<string, string>
   for (const [dir, profile] of Object.entries(parsed.bindings as Record<string, unknown>)) {
     if (typeof profile === 'string' && isValidProfileName(profile) && dir.trim().length > 0) {
       result[stripTrailingSep(dir)] = profile
@@ -100,10 +100,10 @@ export async function unbindDirectory(
 ): Promise<{ dir: string; removed: boolean; previousProfile?: string }> {
   const canonical = canonicalizeDir(dir)
   const bindings = await readBindings(home)
-  const previousProfile = bindings[canonical]
-  if (previousProfile === undefined) {
+  if (!Object.hasOwn(bindings, canonical)) {
     return { dir: canonical, removed: false }
   }
+  const previousProfile = bindings[canonical]
   delete bindings[canonical]
   await writeBindings(bindings, home)
   return { dir: canonical, removed: true, previousProfile }
@@ -125,14 +125,16 @@ export async function removeBindingsForProfile(rawProfile: string, home: string 
   return removed
 }
 
-function isDirMatch(cwd: string, boundDir: string): boolean {
-  if (cwd === boundDir) {
+function isDirMatch(cwd: string, boundDir: string, platform: NodeJS.Platform = process.platform): boolean {
+  const a = platform === 'win32' ? cwd.toLowerCase() : cwd
+  const b = platform === 'win32' ? boundDir.toLowerCase() : boundDir
+  if (a === b) {
     return true
   }
-  if (boundDir === sep) {
-    return cwd.startsWith(sep)
+  if (b === sep) {
+    return a.startsWith(sep)
   }
-  return cwd.startsWith(`${boundDir}${sep}`)
+  return a.startsWith(`${b}${sep}`)
 }
 
 /**
@@ -158,17 +160,18 @@ export async function resolveBinding(
 /**
  * Resolves the active Skaile connection profile for a session running in `cwd`.
  *
- * Fail-closed: if `SKAILE_PROFILE` is not set and `cwd` has no matching directory binding in
- * `~/.config/skaile/bindings.json`, returns `null` rather than falling back to a global token.
+ * Fail-closed: only a trusted `profileOverride` (e.g. a CLI flag) or an explicit directory
+ * binding in `~/.config/skaile/bindings.json` activates a profile. Environment variables from
+ * project settings are intentionally NOT read here so an untrusted repo cannot claim a profile.
  */
 export async function resolveActiveProfile(
   cwd: string,
-  env: NodeJS.ProcessEnv = process.env,
   home: string = realHome(),
+  profileOverride?: string,
 ): Promise<ActiveProfile | null> {
-  const fromEnv = env.SKAILE_PROFILE?.trim()
-  if (fromEnv) {
-    return { profile: assertValidProfileName(fromEnv), source: 'env' }
+  const trimmed = profileOverride?.trim()
+  if (trimmed) {
+    return { profile: assertValidProfileName(trimmed), source: 'override' }
   }
   const bound = await resolveBinding(cwd, home)
   if (bound) {

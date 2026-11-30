@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { configDir, realHome } from './paths.js'
@@ -150,7 +151,7 @@ function keychainFor(platform: NodeJS.Platform, run: Runner, profile: string): K
 /** Writes `content` to `file` with mode 0600, atomically, creating `dir` with mode 0700. */
 export async function writePrivateFile(dir: string, file: string, content: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 })
-  const temp = `${file}.${process.pid}.tmp`
+  const temp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
   await rm(temp, { force: true })
   // `wx` creates a new file (no symlink followed, no leftover reused) with mode 0600, so the
   // content is never readable by others, not even for a moment.

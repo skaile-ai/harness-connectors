@@ -81,7 +81,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       const resolveProfile =
         options.resolveProfile ??
         (async (): Promise<ResolvedProfile | null> => {
-          const active = await resolveActiveProfile(options.cwd, options.env, options.home)
+          const active = await resolveActiveProfile(options.cwd, options.home)
           if (!active) {
             return null
           }

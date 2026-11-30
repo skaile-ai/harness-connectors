@@ -5,10 +5,11 @@ import { configDir, realHome } from './paths.js'
 import { writePrivateFile } from './token-store.js'
 
 /**
- * Valid profile names: alphanumeric start, then letters, digits, dots, underscores or hyphens,
- * 1 to 64 characters. Safe for file paths and macOS `security -i` arguments.
+ * Valid profile names: lowercase alphanumeric start, then lowercase letters, digits, dots,
+ * underscores or hyphens, 1 to 64 characters. Lowercase-only avoids collisions on
+ * case-insensitive filesystems (macOS/Windows) and is safe for file paths and `security -i`.
  */
-export const PROFILE_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
+export const PROFILE_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
 export const DEFAULT_PROFILE = 'default'
 
@@ -31,7 +32,7 @@ export function assertValidProfileName(raw: string): string {
   const name = raw.trim()
   if (!isValidProfileName(name)) {
     throw new Error(
-      `Invalid profile name "${raw}". Use 1 to 64 letters, digits, ".", "_" or "-", starting with a letter or digit.`,
+      `Invalid profile name "${raw}". Use 1 to 64 lowercase letters, digits, ".", "_" or "-", starting with a letter or digit.`,
     )
   }
   return name
@@ -66,7 +67,7 @@ export async function readProfiles(home: string = realHome()): Promise<Record<st
   ) {
     return {}
   }
-  const result: Record<string, ProfileRecord> = {}
+  const result: Record<string, ProfileRecord> = Object.create(null) as Record<string, ProfileRecord>
   for (const [name, value] of Object.entries(parsed.profiles as Record<string, unknown>)) {
     if (!isValidProfileName(name) || !value || typeof value !== 'object') {
       continue
@@ -76,7 +77,11 @@ export async function readProfiles(home: string = realHome()): Promise<Record<st
       updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date(0).toISOString(),
     }
     if (typeof rec.apiUrl === 'string' && rec.apiUrl.trim()) {
-      entry.apiUrl = normalizeApiUrl(rec.apiUrl.trim())
+      try {
+        entry.apiUrl = normalizeApiUrl(rec.apiUrl.trim())
+      } catch {
+        // Ignore a corrupted per-profile URL so other profiles and recovery commands keep working.
+      }
     }
     result[name] = entry
   }
@@ -113,7 +118,7 @@ export async function upsertProfile(
 export async function removeProfile(rawName: string, home: string = realHome()): Promise<boolean> {
   const name = assertValidProfileName(rawName)
   const profiles = await readProfiles(home)
-  if (!(name in profiles)) {
+  if (!Object.hasOwn(profiles, name)) {
     return false
   }
   delete profiles[name]

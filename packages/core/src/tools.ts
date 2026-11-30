@@ -1,6 +1,6 @@
 import { HARNESS_CHANNEL_MAX_TEXT_LENGTH } from '@skaile/harness-protocol'
 import type { SkaileClient } from './client.js'
-import { SkaileError } from './errors.js'
+import { describeError, SkaileError } from './errors.js'
 import { describeEntry, type Inbox } from './inbox.js'
 import { describePeer, oneLine, resolvePeer } from './peers.js'
 
@@ -173,6 +173,15 @@ async function findPeer(client: SkaileClient, query: string) {
 /** The status as the user sees it in `/skaile:skaile status`. Lists peers only when connected. */
 export async function statusText(client: SkaileClient): Promise<string> {
   const status = client.getStatus()
+  if (status.state === 'stopped' && (status.reason === 'idle' || status.reason === 'not_bound')) {
+    const peek = await client.peekProfile()
+    if (peek.error) {
+      return `Not connected to Skaile.\n${peek.error}`
+    }
+    if (!peek.bound) {
+      return `Not connected to Skaile. ${describeError('not_bound')}`
+    }
+  }
   const profile = client.getProfile()
   const profileLine = profile ? `\nProfile: ${profile}` : ''
   switch (status.state) {
@@ -193,7 +202,9 @@ export async function statusText(client: SkaileClient): Promise<string> {
     case 'retrying':
       return `Not connected to Skaile: ${status.lastError}. Next attempt at ${status.retryAt.toISOString()} (or at the next Skaile tool call).${profileLine}`
     case 'stopped':
-      return `Not connected to Skaile.${profileLine} ${status.message}`
+      return profileLine
+        ? `Not connected to Skaile.${profileLine}\n${status.message}`
+        : `Not connected to Skaile. ${status.message}`
   }
 }
 

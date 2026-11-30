@@ -72,8 +72,8 @@ describe('fail-closed workspace bindings', () => {
     await createTokenStore({ profile: 'alpha', home, platform: 'win32' }).write(OTHER_TOKEN)
     await bindDirectory(repoA, 'alpha', home)
 
-    expect(await resolveActiveProfile(repoB, {}, home)).toBeNull()
-    expect(await resolveActiveProfile(repoA, {}, home)).toEqual({
+    expect(await resolveActiveProfile(repoB, home)).toBeNull()
+    expect(await resolveActiveProfile(repoA, home)).toEqual({
       profile: 'alpha',
       source: 'binding',
       boundDir: canonicalizeDir(repoA),
@@ -99,19 +99,18 @@ describe('fail-closed workspace bindings', () => {
     expect((await resolveBinding(deep, home))?.profile).toBe('org-default')
   })
 
-  it('allows SKAILE_PROFILE to override directory bindings and rejects invalid names', async () => {
+  it('supports explicit profileOverride and rejects uppercase or path-traversal names', async () => {
     const home = tempHome()
     const repo = join(home, 'repo')
     mkdirSync(repo, { recursive: true })
     await bindDirectory(repo, 'bound-one', home)
 
-    expect(await resolveActiveProfile(repo, { SKAILE_PROFILE: 'override' }, home)).toEqual({
+    expect(await resolveActiveProfile(repo, home, 'override')).toEqual({
       profile: 'override',
-      source: 'env',
+      source: 'override',
     })
-    await expect(resolveActiveProfile(repo, { SKAILE_PROFILE: '../escape' }, home)).rejects.toThrow(
-      /Invalid profile name/,
-    )
+    await expect(resolveActiveProfile(repo, home, '../escape')).rejects.toThrow(/Invalid profile name/)
+    await expect(resolveActiveProfile(repo, home, 'MixedCase')).rejects.toThrow(/Invalid profile name/)
   })
 })
 
@@ -140,7 +139,7 @@ describe('multi-profile plugin sessions', () => {
       log: () => undefined,
       // Use platform-agnostic file token store in tests (avoids touching OS keychain).
       resolveProfile: async () => {
-        const active = await resolveActiveProfile(repo, {}, home)
+        const active = await resolveActiveProfile(repo, home)
         if (!active) return null
         return {
           profile: active.profile,
@@ -155,6 +154,10 @@ describe('multi-profile plugin sessions', () => {
     await mcp.connect(clientTransport)
     onTestFinished(() => mcp.close())
 
+    // 0. skaile_status before any tool call immediately reports not_bound.
+    const initialStatus = await mcp.callTool({ name: 'skaile_status', arguments: {} })
+    expect(String((initialStatus.content as { text: string }[])[0]?.text)).toContain('not_bound')
+
     // 1. Unbound -> fails closed with not_bound.
     const unboundResult = await mcp.callTool({ name: 'list_skaile_peers', arguments: {} })
     expect(unboundResult.isError).toBe(true)
@@ -165,6 +168,35 @@ describe('multi-profile plugin sessions', () => {
     const connectedResult = await mcp.callTool({ name: 'list_skaile_peers', arguments: {} })
     expect(connectedResult.isError).toBeFalsy()
     expect(plugin.client?.getProfile()).toBe('my-repo')
+  })
+
+  it('surfaces resolveProfile errors on reconnect instead of getting stuck connecting', async () => {
+    const home = tempHome()
+    const repo = join(home, 'broken-repo')
+    mkdirSync(repo, { recursive: true })
+
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const plugin = await startPlugin({
+      env: {},
+      home,
+      transport: serverTransport,
+      owner: process.pid,
+      cwd: repo,
+      log: () => undefined,
+      resolveProfile: async () => {
+        throw new Error('corrupt bindings.json')
+      },
+    })
+    onTestFinished(() => plugin.shutdown())
+
+    const mcp = new Client({ name: 'test', version: '0.1.0' })
+    await mcp.connect(clientTransport)
+    onTestFinished(() => mcp.close())
+
+    const reconnectResult = await mcp.callTool({ name: 'skaile_reconnect', arguments: {} })
+    const text = String((reconnectResult.content as { text: string }[])[0]?.text)
+    expect(text).toContain('corrupt bindings.json')
+    expect(text).not.toContain('Connecting to Skaile')
   })
 
   it('runs two concurrent sessions on the same machine bound to different profiles without colliding', async () => {
@@ -201,7 +233,7 @@ describe('multi-profile plugin sessions', () => {
         cwd,
         log: () => undefined,
         resolveProfile: async () => {
-          const active = await resolveActiveProfile(cwd, {}, home)
+          const active = await resolveActiveProfile(cwd, home)
           if (!active) return null
           return {
             profile: active.profile,
@@ -293,7 +325,18 @@ describe('CLI multi-profile commands', () => {
     expect(await resolveBinding(repoB, home)).toBeNull()
     expect((await resolveBinding(repoA, home))?.profile).toBe('work')
 
-    // 5. disconnect work removes token, profile, and remaining binding
+    // 5. disconnect without args in an unbound directory fails closed and preserves other profiles
+    const unboundDisconnect = makeIo(repoB)
+    expect(await runCli(['disconnect'], unboundDisconnect.io)).toBe(1)
+    expect(unboundDisconnect.out.join('')).toContain('not bound')
+    expect(stores.get('work')?.token).toBe(TOKEN)
+
+    // 6. connect with an invalid --api-url= fails before storing any token
+    const badUrl = makeIo(repoB, `${OTHER_TOKEN}\n`)
+    expect(await runCli(['connect', 'bad', '--api-url=http://insecure.example'], badUrl.io)).toBe(1)
+    expect(stores.get('bad')).toBeUndefined()
+
+    // 7. disconnect work removes token, profile, and remaining binding
     const d1 = makeIo(repoA)
     expect(await runCli(['disconnect', 'work'], d1.io)).toBe(0)
     expect(stores.get('work')?.token).toBeNull()

@@ -38,8 +38,7 @@ a hook that reminds Claude of waiting messages. Claude Code namespaces plugin co
    sessions) and bind different folders to different profiles — unbound folders stay disconnected
    (fail-closed), so multiple Claude Code windows can stay online simultaneously without
    interfering with each other. Use `bind <name> [dir]`, `unbind [dir]`, `list`, and
-   `disconnect <name>` in a terminal to manage profiles and bindings, or set `SKAILE_PROFILE=<name>`
-   for a single session.
+   `disconnect <name>` in a terminal to manage profiles and bindings.
 
    Paste the token when it asks (the input is hidden). The token never enters the Claude Code
    conversation, its transcript or a model request, and it is not a process argument.

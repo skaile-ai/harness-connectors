@@ -6,7 +6,7 @@ import {
   resolveActiveProfile,
   unbindDirectory,
 } from './bindings.js'
-import { DEFAULT_API_URL, saveApiUrl } from './config.js'
+import { DEFAULT_API_URL, normalizeApiUrl, readSavedApiUrl, saveApiUrl } from './config.js'
 import { assertValidProfileName, DEFAULT_PROFILE, readProfiles, removeProfile, upsertProfile } from './profiles.js'
 import { createTokenStore, isValidToken, type TokenStore } from './token-store.js'
 
@@ -73,7 +73,6 @@ function storeFor(io: CliIo, profile: string): TokenStore {
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const [mode, ...rest] = argv
   const cwd = io.cwd ?? process.cwd()
-  const env = io.env ?? process.env
 
   if (mode === 'command') {
     return slashCommand(rest.filter(Boolean), io)
@@ -92,7 +91,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (mode === 'list' || mode === 'profiles') {
-    return runList(cwd, env, io)
+    return runList(cwd, io)
   }
 
   if (mode === 'disconnect') {
@@ -141,6 +140,12 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
       }
       apiUrl = next
       i += 1
+    } else if (arg.startsWith('--api-url=')) {
+      apiUrl = arg.slice('--api-url='.length)
+      if (!apiUrl) {
+        io.write('Missing value after --api-url=.\n')
+        return 1
+      }
     } else if (arg.startsWith('--profile=')) {
       profile = arg.slice('--profile='.length)
       positionalProfileSet = true
@@ -167,6 +172,9 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
 
   try {
     profile = assertValidProfileName(profile)
+    if (apiUrl !== undefined) {
+      apiUrl = normalizeApiUrl(apiUrl.trim())
+    }
   } catch (error) {
     io.write(`${(error as Error).message}\n`)
     return 1
@@ -230,10 +238,11 @@ async function runUnbind(args: string[], cwd: string, io: CliIo): Promise<number
   return 0
 }
 
-async function runList(cwd: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<number> {
+async function runList(cwd: string, io: CliIo): Promise<number> {
   const profiles = await readProfiles(io.home)
   const bindings = await readBindings(io.home)
-  const active = await resolveActiveProfile(cwd, env, io.home).catch(() => null)
+  const active = await resolveActiveProfile(cwd, io.home).catch(() => null)
+  const globalApiUrl = await readSavedApiUrl(io.home).catch(() => null)
   const names = new Set<string>(Object.keys(profiles))
   // Include a legacy `default` token even if profiles.json has never been written.
   if (!names.has(DEFAULT_PROFILE) && (await storeFor(io, DEFAULT_PROFILE).read())) {
@@ -246,7 +255,7 @@ async function runList(cwd: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<
   } else {
     for (const name of [...names].sort()) {
       const hasToken = (await storeFor(io, name).read()) !== null
-      const url = profiles[name]?.apiUrl ?? DEFAULT_API_URL
+      const url = profiles[name]?.apiUrl ?? globalApiUrl ?? DEFAULT_API_URL
       lines.push(`  - ${name} (${hasToken ? 'token stored' : 'no token'}, api: ${url})`)
     }
   }
@@ -264,11 +273,7 @@ async function runList(cwd: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<
 
   lines.push('')
   if (active) {
-    lines.push(
-      active.source === 'env'
-        ? `Active for ${canonicalizeDir(cwd)}: ${active.profile} (from SKAILE_PROFILE)`
-        : `Active for ${canonicalizeDir(cwd)}: ${active.profile} (bound at ${active.boundDir})`,
-    )
+    lines.push(`Active for ${canonicalizeDir(cwd)}: ${active.profile} (bound at ${active.boundDir})`)
   } else {
     lines.push(`Active for ${canonicalizeDir(cwd)}: none (not bound; fail-closed)`)
   }
@@ -287,12 +292,14 @@ async function runDisconnect(args: string[], cwd: string, io: CliIo): Promise<nu
       return 1
     }
   } else {
-    const active = await resolveActiveProfile(cwd, {}, io.home)
-    if (active) {
-      profile = active.profile
-    } else {
-      profile = DEFAULT_PROFILE
+    const active = await resolveActiveProfile(cwd, io.home)
+    if (!active) {
+      io.write(
+        `This folder is not bound to a Skaile profile. Pass a profile name explicitly (run \`list\` to see profiles):\n  node "${io.cliPath}" disconnect <profile>\n`,
+      )
+      return 1
     }
+    profile = active.profile
   }
   await storeFor(io, profile).clear()
   await removeProfile(profile, io.home)

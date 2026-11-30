@@ -43,7 +43,7 @@ export function describeError(code: SkaileErrorCode, detail?: string, retryAfter
     case 'not_bound':
       return detail
         ? `not_bound: ${detail}`
-        : 'not_bound: this workspace is not bound to a Skaile connection profile. In a terminal, run `node "<plugin>/dist/cli.cjs" connect <name>` to store a token and bind this folder, or `bind <name>` to use an existing profile.'
+        : 'not_bound: this workspace is not bound to a Skaile connection profile. Run /skaile:skaile connect to get the terminal command (`connect <name>` to store a token and bind this folder, or `bind <name>` / `bind default` to attach an existing profile).'
     case 'no_token':
       return detail
         ? `not_connected: ${detail}`

@@ -46,6 +46,7 @@ const PREFER_LONG_POLL_MS = 3_600_000
 export type StopReason =
   | 'idle'
   | 'not_bound'
+  | 'config_error'
   | 'in_use'
   | 'replaced'
   | 'revoked'
@@ -266,6 +267,22 @@ export class SkaileClient {
   }
 
   /**
+   * Inspects the active binding without opening a connection, so `skaile_status` can report
+   * `not_bound` or the bound profile name even before the first tool call.
+   */
+  async peekProfile(): Promise<{ bound: boolean; profile: string | null; error?: string }> {
+    if (!this.resolveProfileFn) {
+      return { bound: true, profile: this.profileName }
+    }
+    try {
+      const bound = await this.refreshProfile()
+      return { bound, profile: this.profileName }
+    } catch (error) {
+      return { bound: false, profile: null, error: (error as Error).message }
+    }
+  }
+
+  /**
    * Refreshes the active profile binding from disk/env when `resolveProfile` is configured.
    * Returns true if a profile is active, false if this workspace is unbound.
    */
@@ -319,17 +336,33 @@ export class SkaileClient {
       if (reason === 'replaced' || reason === 'unsupported_version' || reason === 'closed') {
         throw new SkaileError(reason === 'closed' ? 'not_connected' : reason)
       }
-      if (!(await this.refreshProfile()) || !this.tokens) {
+      let bound: boolean
+      try {
+        bound = await this.refreshProfile()
+      } catch (error) {
+        const message = (error as Error).message
+        this.stop('config_error', message, null)
+        throw new SkaileError('not_connected', describeError('not_connected', message))
+      }
+      if (!bound || !this.tokens) {
         this.stop('not_bound', describeError('not_bound'), null)
         throw new SkaileError('not_bound')
       }
       const token = await this.tokens.read()
       if (!token) {
+        this.stop('no_token', describeError('no_token'), null)
         throw new SkaileError('no_token')
       }
-      // revoked, unauthorized, no_token: only a different token can help. idle, not_bound, in_use:
-      // try again (the holder may be gone or a binding may now exist), still without taking over.
-      if (reason !== 'idle' && reason !== 'not_bound' && reason !== 'in_use' && token === this.stoppedToken) {
+      // revoked, unauthorized, no_token: only a different token can help. idle, not_bound,
+      // config_error, in_use: try again (the holder may be gone or config/binding may now exist),
+      // still without taking over.
+      if (
+        reason !== 'idle' &&
+        reason !== 'not_bound' &&
+        reason !== 'config_error' &&
+        reason !== 'in_use' &&
+        token === this.stoppedToken
+      ) {
         throw new SkaileError(reason === 'no_token' ? 'no_token' : reason)
       }
     }
@@ -518,7 +551,14 @@ export class SkaileClient {
   private async connectOnce(): Promise<void> {
     let token: string | null
     try {
-      if (!(await this.refreshProfile()) || !this.tokens || !this.config) {
+      if (this.resolveProfileFn) {
+        const bound = await this.refreshProfile()
+        if (!bound || !this.tokens || !this.config) {
+          this.takeoverPending = false
+          this.stop('not_bound', describeError('not_bound'), null)
+          return
+        }
+      } else if (!this.tokens || !this.config) {
         this.takeoverPending = false
         this.stop('not_bound', describeError('not_bound'), null)
         return
@@ -527,7 +567,8 @@ export class SkaileClient {
     } catch (error) {
       // A takeover asked for by a reconnect that never reached the server must not fire later.
       this.takeoverPending = false
-      throw error
+      this.stop('config_error', (error as Error).message, null)
+      return
     }
     if (this.closed) {
       return
@@ -863,6 +904,9 @@ export class SkaileClient {
       if (status.reason === 'in_use') {
         return new SkaileError('in_use', status.message)
       }
+      if (status.reason === 'config_error') {
+        return new SkaileError('not_connected', describeError('not_connected', status.message))
+      }
       return new SkaileError(status.reason === 'closed' || status.reason === 'idle' ? 'not_connected' : status.reason)
     }
     if (status.state === 'retrying') {
@@ -1059,7 +1103,8 @@ export class SkaileClient {
       status.state === 'stopped' &&
       status.reason !== 'closed' &&
       status.reason !== 'no_token' &&
-      status.reason !== 'not_bound'
+      status.reason !== 'not_bound' &&
+      status.reason !== 'config_error'
         ? new SkaileError(status.reason === 'idle' ? 'not_connected' : status.reason, status.message)
         : new SkaileError(
             'peer_offline',
