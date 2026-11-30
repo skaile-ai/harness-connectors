@@ -2,7 +2,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { SkaileClient } from './client.js'
 import { describeEntry, type Inbox, type InboxEntry } from './inbox.js'
-import { callTool, TOOL_DEFINITIONS } from './tools.js'
+import { callTool, TOOL_DEFINITIONS, type ToolDefinition, type ToolResult } from './tools.js'
 
 const DEFAULT_CLIENT_VERSION = '0.1.0'
 
@@ -27,6 +27,12 @@ export function channelEvent(entry: InboxEntry): { content: string; meta: Record
   }
 }
 
+export type ExtraToolHandler = (
+  name: string,
+  args: unknown,
+  context: { client: SkaileClient; inbox: Inbox },
+) => Promise<ToolResult>
+
 export type McpServerOptions = {
   /** Null when the configuration could not be read; the tools then report `configError`. */
   client: SkaileClient | null
@@ -35,6 +41,12 @@ export type McpServerOptions = {
   clientVersion?: string
   /** Advertises Claude Code's experimental `claude/channel` capability. Defaults to true. */
   enableClaudeChannel?: boolean
+  /** Custom server instructions shown to the model (defaults to SERVER_INSTRUCTIONS). */
+  instructions?: string
+  /** Optional harness-specific extra MCP tools (e.g. Antigravity's `wait_for_skaile_message`). */
+  extraTools?: ToolDefinition[]
+  /** Handler for tools declared in `extraTools`. */
+  onExtraToolCall?: ExtraToolHandler
 }
 
 /**
@@ -45,6 +57,9 @@ export type McpServerOptions = {
 export function createMcpServer(options: McpServerOptions): Server {
   const { client, inbox } = options
   const enableClaudeChannel = options.enableClaudeChannel ?? true
+  const extraTools = options.extraTools ?? []
+  const extraNames = new Set(extraTools.map((tool) => tool.name))
+  const allTools = [...TOOL_DEFINITIONS, ...extraTools]
   const server = new Server(
     { name: 'skaile', version: options.clientVersion ?? DEFAULT_CLIENT_VERSION },
     {
@@ -54,15 +69,19 @@ export function createMcpServer(options: McpServerOptions): Server {
         tools: {},
         ...(enableClaudeChannel ? { experimental: { 'claude/channel': {} } } : {}),
       },
-      instructions: SERVER_INSTRUCTIONS,
+      instructions: options.instructions ?? SERVER_INSTRUCTIONS,
     },
   )
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOL_DEFINITIONS }))
-  server.setRequestHandler(CallToolRequestSchema, async (request) =>
-    client
-      ? callTool(client, request.params.name, request.params.arguments, inbox)
-      : { content: [{ type: 'text', text: `not_connected: ${options.configError ?? ''}` }], isError: true },
-  )
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: allTools }))
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    if (!client) {
+      return { content: [{ type: 'text', text: `not_connected: ${options.configError ?? ''}` }], isError: true }
+    }
+    if (extraNames.has(request.params.name) && options.onExtraToolCall) {
+      return options.onExtraToolCall(request.params.name, request.params.arguments, { client, inbox })
+    }
+    return callTool(client, request.params.name, request.params.arguments, inbox)
+  })
   return server
 }
 

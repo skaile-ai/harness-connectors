@@ -1,0 +1,18 @@
+{
+  "skaile-inbox": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./dist/pre-invocation-hook.cjs",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/stop-hook.cjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

@@ -6,7 +6,8 @@
   "workspaces": [
     "packages/protocol",
     "packages/core",
-    "packages/claude-code"
+    "packages/claude-code",
+    "packages/antigravity"
   ],
   "engines": {
     "node": ">=22"

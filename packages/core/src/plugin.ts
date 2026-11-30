@@ -3,11 +3,12 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { resolveActiveProfile } from './bindings.js'
 import { clientLabelFor, type ResolvedProfile, SkaileClient } from './client.js'
 import { loadConfig } from './config.js'
-import { Inbox } from './inbox.js'
+import { Inbox, type InboxEntry } from './inbox.js'
 import { clearInboxState, writeInboxState } from './inbox-state.js'
 import { readProfileApiUrl } from './profiles.js'
-import { createMcpServer, PeerNames, pushToChannel } from './server.js'
+import { createMcpServer, type ExtraToolHandler, PeerNames, pushToChannel } from './server.js'
 import { createTokenStore, type TokenStore } from './token-store.js'
+import type { ToolDefinition } from './tools.js'
 
 export type PluginOptions = {
   env: NodeJS.ProcessEnv
@@ -29,6 +30,14 @@ export type PluginOptions = {
   clientVersion?: string
   /** Whether to advertise Claude Code's experimental `claude/channel` capability (default: true). */
   enableClaudeChannel?: boolean
+  /** Custom MCP server instructions (defaults to Claude Code's SERVER_INSTRUCTIONS). */
+  instructions?: string
+  /** Optional harness-specific extra MCP tools. */
+  extraTools?: ToolDefinition[]
+  /** Handler for `extraTools`. */
+  onExtraToolCall?: ExtraToolHandler
+  /** Called whenever a new inbound Skaile question or message is ready for delivery. */
+  onInboxEntry?: (entry: InboxEntry, inbox: Inbox) => void
   /** The MCP channel to the harness (stdio in production). */
   transport: Transport
   /** The parent harness process that started this server; the hook finds the state file by it. */
@@ -62,6 +71,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       if (mcp.server && enableClaudeChannel) {
         pushToChannel(mcp.server, entry, log)
       }
+      options.onInboxEntry?.(entry, inbox)
     },
     onChange: (counts) => writeInboxState(counts, owner),
     log,
@@ -117,6 +127,9 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
     inbox,
     clientVersion: options.clientVersion,
     enableClaudeChannel,
+    instructions: options.instructions,
+    extraTools: options.extraTools,
+    onExtraToolCall: options.onExtraToolCall,
   })
   mcp.server = server
   await server.connect(options.transport)

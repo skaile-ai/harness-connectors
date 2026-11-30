@@ -1,0 +1,20 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "skaile",
+  "displayName": "Skaile",
+  "version": "0.1.0",
+  "description": "Connect Antigravity to linked Skaile agent sessions for bidirectional messaging over the Skaile harness channel.",
+  "author": {
+    "name": "Skaile",
+    "url": "https://skaile.ai"
+  },
+  "homepage": "https://skaile.ai",
+  "repository": "https://github.com/skaile-ai/harness-connectors",
+  "license": "Apache-2.0",
+  "keywords": ["skaile", "agents", "collaboration", "mcp"],
+  "suggestedPrompts": [
+    "Check my Skaile connection status and linked sessions",
+    "Listen for incoming questions or messages from linked Skaile agents",
+    "List my linked Skaile sessions"
+  ]
+}

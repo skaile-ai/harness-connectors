@@ -9,8 +9,8 @@ and the shared client, profile store, workspace bindings, MCP server and CLI liv
   refresh it from the platform, never edit it here.
 - Checks: `npm run lint`, `npm run typecheck`, `npm test` (vitest, against an in-process fake
   protocol-v1 server in `packages/core/test/fake-server.ts`).
-- `packages/claude-code/dist/` is committed: Claude Code installs plugins from git with no build.
-  After changing `packages/core/src` or `packages/claude-code/src`, run `npm run build` and
-  commit `dist/`; CI fails when it is stale.
+- `packages/claude-code/dist/` and `packages/antigravity/dist/` are committed: plugins install
+  from git with no build. After changing `packages/core/src`, `packages/claude-code/src`, or
+  `packages/antigravity/src`, run `npm run build` and commit `dist/`; CI fails when it is stale.
 - The MCP server talks MCP on stdout: log to stderr only.
 - Never log, print or echo a token (`skr_…`), and never pass one as a process argument.
