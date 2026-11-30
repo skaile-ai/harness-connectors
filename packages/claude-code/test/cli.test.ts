@@ -1,18 +1,25 @@
-import { describe, expect, it } from 'vitest'
-import { type CliIo, runCli } from '../src/cli.js'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type CliIo, runCli } from '@skaile/harness-core'
+import { describe, expect, it, onTestFinished } from 'vitest'
 import { MemoryTokenStore, OTHER_TOKEN, TOKEN } from './helpers.js'
 
 function io(stdin: string, secretLine?: string) {
   const out: string[] = []
   const tokens = new MemoryTokenStore(null)
+  const home = mkdtempSync(join(tmpdir(), 'skaile-cli-test-'))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
   const value: CliIo = {
     readStdin: async () => stdin,
     readSecretLine: secretLine === undefined ? () => null : async () => secretLine,
     write: (text) => out.push(text),
     tokens,
     cliPath: '/plugin/dist/cli.cjs',
+    home,
+    cwd: join(home, 'project'),
   }
-  return { value, out, tokens }
+  return { value, out, tokens, home }
 }
 
 describe('the /skaile:skaile command', () => {
@@ -201,8 +208,10 @@ describe('the command name in what users and the model read', () => {
   it('never gives the bare /skaile in the source, the command prompt or the READMEs', async () => {
     const { readFile, readdir } = await import('node:fs/promises')
     const src = new URL('../src/', import.meta.url)
+    const coreSrc = new URL('../../core/src/', import.meta.url)
     const files = [
       ...(await readdir(src)).filter((name) => name.endsWith('.ts')).map((name) => new URL(name, src)),
+      ...(await readdir(coreSrc)).filter((name) => name.endsWith('.ts')).map((name) => new URL(name, coreSrc)),
       new URL('../commands/skaile.md', import.meta.url),
       new URL('../README.md', import.meta.url),
       new URL('../../../README.md', import.meta.url),

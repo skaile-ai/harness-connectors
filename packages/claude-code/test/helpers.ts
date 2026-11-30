@@ -1,6 +1,4 @@
-import { type InboundEvent, SkaileClient } from '../src/client.js'
-import type { TransportMode } from '../src/config.js'
-import type { TokenStore } from '../src/token-store.js'
+import { type InboundEvent, SkaileClient, type TokenStore, type TransportMode } from '@skaile/harness-core'
 
 export const TOKEN = `skr_${'a'.repeat(43)}`
 export const OTHER_TOKEN = `skr_${'b'.repeat(43)}`

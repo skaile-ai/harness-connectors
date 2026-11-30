@@ -26,12 +26,19 @@ a hook that reminds Claude of waiting messages. Claude Code namespaces plugin co
 
 1. In Skaile, create a remote agent and copy its token (it starts with `skr_`). Link the agent
    to the sessions it may talk to.
-2. In a terminal, store the token. `/skaile:skaile connect` in Claude Code prints this command with
+2. In a terminal inside your project folder, store the token under a named connection profile
+   and bind this folder to it. `/skaile:skaile connect` in Claude Code prints this command with
    the plugin's path filled in:
 
    ```
-   node "<plugin>/dist/cli.cjs" connect
+   node "<plugin>/dist/cli.cjs" connect <name>
    ```
+
+   You can configure multiple profiles on the same machine (each linked to its own Skaile
+   sessions) and bind different folders to different profiles — unbound folders stay disconnected
+   (fail-closed), so multiple Claude Code windows can stay online simultaneously without
+   interfering with each other. Use `bind <name> [dir]`, `unbind [dir]`, `list`, and
+   `disconnect <name>` in a terminal to manage profiles and bindings.
 
    Paste the token when it asks (the input is hidden). The token never enters the Claude Code
    conversation, its transcript or a model request, and it is not a process argument.
