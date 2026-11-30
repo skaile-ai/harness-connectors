@@ -17,6 +17,7 @@ import { TOKEN } from '../../core/test/helpers.js'
 import { evaluatePreInvocation, evaluateStop } from '../src/hook-logic.js'
 import { CLIENT_VERSION, HARNESS_KIND } from '../src/version.js'
 import { InboundWaiter, WAIT_TOOL_DEFINITION, WAIT_TOOL_NAME } from '../src/wait-tool.js'
+import { resolveWorkspaceDirs } from '../src/workspace-cwd.js'
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -184,5 +185,41 @@ describe('Antigravity plugin manifest and configs', () => {
     expect(mcp.mcpServers.skaile.tools.wait_for_skaile_message.background).toBe('always')
     expect(hooks['skaile-inbox'].PreInvocation[0].command).toBe('node ./dist/pre-invocation-hook.cjs')
     expect(hooks['skaile-inbox'].Stop[0].command).toBe('node ./dist/stop-hook.cjs')
+  })
+})
+
+describe('Antigravity workspace directory resolution', () => {
+  it('inspects parent process cwd when launched inside PLUGIN_ROOT', async () => {
+    const dir = tempDir('skaile-agy-cwd-')
+    const pluginRoot = join(dir, 'plugin')
+    const workspace = join(dir, 'workspace')
+    mkdirSync(pluginRoot, { recursive: true })
+    mkdirSync(workspace, { recursive: true })
+
+    const resolved = await resolveWorkspaceDirs({
+      cwd: pluginRoot,
+      pluginRoot,
+      ppid: 99999,
+      readParentCwd: () => workspace,
+    })
+    expect(resolved).toEqual([workspace])
+  })
+
+  it('prefers MCP roots/list when the client advertises roots', async () => {
+    const dir = tempDir('skaile-agy-roots-')
+    const workspace = join(dir, 'workspace')
+    mkdirSync(workspace, { recursive: true })
+
+    const fakeServer = {
+      getClientCapabilities: () => ({ roots: {} }),
+      listRoots: async () => ({ roots: [{ uri: `file://${workspace}`, name: 'workspace' }] }),
+    }
+    const resolved = await resolveWorkspaceDirs({
+      server: fakeServer as never,
+      cwd: dir,
+      pluginRoot: dir,
+      readParentCwd: () => '/should/not/be/called',
+    })
+    expect(resolved).toEqual([workspace])
   })
 })

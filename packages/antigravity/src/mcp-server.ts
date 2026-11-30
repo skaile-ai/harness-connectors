@@ -1,9 +1,19 @@
 // First: checks the Node version before anything else loads.
 import './node-version.js'
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { startPlugin } from '@skaile/harness-core'
+import {
+  clientLabelFor,
+  createTokenStore,
+  loadConfig,
+  type ResolvedProfile,
+  readProfileApiUrl,
+  resolveActiveProfile,
+  startPlugin,
+} from '@skaile/harness-core'
 import { CLIENT_VERSION, HARNESS_KIND } from './version.js'
 import { InboundWaiter, WAIT_TOOL_DEFINITION, WAIT_TOOL_NAME } from './wait-tool.js'
+import { resolveWorkspaceDirs } from './workspace-cwd.js'
 
 const ANTIGRAVITY_INSTRUCTIONS =
   'Skaile agents linked to this workspace profile can exchange messages with you. ' +
@@ -13,14 +23,40 @@ const ANTIGRAVITY_INSTRUCTIONS =
 
 /**
  * The Antigravity plugin's stdio MCP server. Resolves this workspace's bound Skaile connection
- * profile (fail-closed if unbound), exposes all Skaile tools plus `wait_for_skaile_message`,
- * and maintains the persistent Skaile connection while active. stdout is MCP, logs go to stderr.
+ * profile (fail-closed if unbound) using MCP roots or the parent Language Server's cwd when
+ * launched inside PLUGIN_ROOT, exposes all Skaile tools plus `wait_for_skaile_message`, and
+ * maintains the persistent Skaile connection while active. stdout is MCP, logs go to stderr.
  */
 async function main(): Promise<void> {
   const log = (message: string) => process.stderr.write(`[skaile] ${message}\n`)
   const waiter = new InboundWaiter()
+  let mcpServer: Server | undefined
+
+  const resolveProfile = async (): Promise<ResolvedProfile | null> => {
+    const dirs = await resolveWorkspaceDirs({
+      server: mcpServer,
+      cwd: process.cwd(),
+      pluginRoot: process.env.PLUGIN_ROOT,
+      ppid: process.ppid,
+    })
+    for (const dir of dirs) {
+      const active = await resolveActiveProfile(dir)
+      if (active) {
+        const savedUrl = await readProfileApiUrl(active.profile)
+        return {
+          profile: active.profile,
+          config: loadConfig(process.env, savedUrl),
+          tokens: createTokenStore({ profile: active.profile }),
+          clientLabel: clientLabelFor(dir, process.ppid, 'Antigravity', active.profile),
+        }
+      }
+    }
+    return null
+  }
+
   const plugin = await startPlugin({
     env: process.env,
+    resolveProfile,
     harnessKind: HARNESS_KIND,
     harnessName: 'Antigravity',
     clientVersion: CLIENT_VERSION,
@@ -39,6 +75,8 @@ async function main(): Promise<void> {
     cwd: process.cwd(),
     log,
   })
+  mcpServer = plugin.server
+
   const shutdown = () => {
     waiter.dispose()
     void plugin.shutdown().finally(() => process.exit(0))

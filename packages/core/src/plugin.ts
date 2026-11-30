@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { resolveActiveProfile } from './bindings.js'
 import { clientLabelFor, type ResolvedProfile, SkaileClient } from './client.js'
@@ -48,6 +49,7 @@ export type PluginOptions = {
 
 export type Plugin = {
   client: SkaileClient | null
+  server: Server
   /** Closes the Skaile connection, the inbox and the MCP server. */
   shutdown: () => Promise<void>
 }
@@ -136,6 +138,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
 
   return {
     client,
+    server,
     shutdown: async () => {
       client?.close()
       inbox.dispose()
