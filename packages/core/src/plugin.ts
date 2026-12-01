@@ -6,7 +6,7 @@ import { clientLabelFor, type ResolvedProfile, SkaileClient } from './client.js'
 import { loadConfig } from './config.js'
 import { Inbox, type InboxEntry } from './inbox.js'
 import { clearInboxState, writeInboxState } from './inbox-state.js'
-import { readProfileApiUrl } from './profiles.js'
+import { assertValidProfileName, readProfileApiUrl } from './profiles.js'
 import { createMcpServer, type ExtraToolHandler, PeerNames, pushToChannel } from './server.js'
 import { createTokenStore, type TokenStore } from './token-store.js'
 import type { ToolDefinition } from './tools.js'
@@ -21,6 +21,8 @@ export type PluginOptions = {
   tokens?: TokenStore
   /** Override home directory for profile/binding resolution (used in tests). */
   home?: string
+  /** Optional explicit profile pinned via a trusted `--profile <name>` MCP server flag. */
+  profileOverride?: string
   /** Optional custom profile resolver (overrides default binding resolution). */
   resolveProfile?: () => Promise<ResolvedProfile | null>
   /** Harness identifier sent in `hello.harnessKind` (default: `'claude-code'`). */
@@ -63,6 +65,8 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
   const { log, owner } = options
   const harnessName = options.harnessName ?? 'Claude Code'
   const enableClaudeChannel = options.enableClaudeChannel ?? true
+  const profileOverride =
+    options.profileOverride !== undefined ? assertValidProfileName(options.profileOverride) : undefined
   let client: SkaileClient | null = null
   let configError = ''
   const names = new PeerNames(() => client)
@@ -75,7 +79,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       }
       options.onInboxEntry?.(entry, inbox)
     },
-    onChange: (counts) => writeInboxState(counts, owner),
+    onChange: (counts) => writeInboxState(counts, owner, undefined, process.pid, profileOverride),
     log,
   })
   try {
@@ -93,7 +97,10 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       const resolveProfile =
         options.resolveProfile ??
         (async (): Promise<ResolvedProfile | null> => {
-          const active = await resolveActiveProfile(options.cwd, options.home)
+          const active = await resolveActiveProfile(options.cwd, options.home, {
+            harnessKind: options.harnessKind,
+            profileOverride,
+          })
           if (!active) {
             return null
           }
@@ -143,7 +150,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       client?.close()
       inbox.dispose()
       try {
-        clearInboxState(owner)
+        clearInboxState(owner, undefined, process.pid, profileOverride)
       } catch {
         // Best effort: the hook ignores a file whose process is gone.
       }

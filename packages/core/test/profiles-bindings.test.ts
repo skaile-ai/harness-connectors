@@ -12,6 +12,8 @@ import {
   unbindDirectory,
 } from '../src/bindings.js'
 import { type CliIo, runCli } from '../src/cli.js'
+import { readAllInboxStates, writeInboxState } from '../src/inbox-state.js'
+import { parseMcpServerArgs } from '../src/mcp-args.js'
 import { startPlugin } from '../src/plugin.js'
 import { readProfileApiUrl, readProfiles, upsertProfile } from '../src/profiles.js'
 import { createTokenStore, keychainAccountFor } from '../src/token-store.js'
@@ -342,5 +344,86 @@ describe('CLI multi-profile commands', () => {
     expect(stores.get('work')?.token).toBeNull()
     expect(await readProfiles(home)).toEqual({})
     expect(await resolveBinding(repoA, home)).toBeNull()
+  })
+
+  it('supports harness-scoped bindings in the same directory and CLI --harness flags', async () => {
+    const home = tempHome()
+    const repo = join(home, 'shared-repo')
+    const sub = join(repo, 'backend')
+    mkdirSync(sub, { recursive: true })
+
+    const stores = new Map<string, MemoryTokenStore>()
+    const makeIo = (cwd: string, stdin = ''): { io: CliIo; out: string[] } => {
+      const out: string[] = []
+      return {
+        out,
+        io: {
+          readStdin: async () => stdin,
+          readSecretLine: () => null,
+          write: (text) => out.push(text),
+          tokenStoreFor: (profile) => {
+            let store = stores.get(profile)
+            if (!store) {
+              store = new MemoryTokenStore(null)
+              stores.set(profile, store)
+            }
+            return store
+          },
+          cliPath: '/plugin/dist/cli.cjs',
+          cwd,
+          home,
+          env: {},
+        },
+      }
+    }
+
+    // Bind antigravity and claude-code to different profiles in the SAME repo.
+    expect(await runCli(['connect', 'agy-prof', '--harness', 'antigravity'], makeIo(repo, `${TOKEN}\n`).io)).toBe(0)
+    expect(await runCli(['connect', 'cc-prof', '--harness=claude-code'], makeIo(repo, `${OTHER_TOKEN}\n`).io)).toBe(0)
+
+    expect(await resolveActiveProfile(sub, home, { harnessKind: 'antigravity' })).toMatchObject({
+      profile: 'agy-prof',
+      source: 'binding',
+      harnessKind: 'antigravity',
+    })
+    expect(await resolveActiveProfile(sub, home, { harnessKind: 'claude-code' })).toMatchObject({
+      profile: 'cc-prof',
+      source: 'binding',
+      harnessKind: 'claude-code',
+    })
+    // Unbound harness in the same directory fails closed!
+    expect(await resolveActiveProfile(sub, home, { harnessKind: 'codex' })).toBeNull()
+
+    // `list --harness antigravity` marks only the antigravity binding active.
+    const listOut = makeIo(sub)
+    expect(await runCli(['list', '--harness', 'antigravity'], listOut.io)).toBe(0)
+    const text = listOut.out.join('')
+    expect(text).toContain('[antigravity] -> agy-prof  <-- active for cwd')
+    expect(text).toContain('[claude-code] -> cc-prof')
+
+    // Unbinding one harness leaves the other untouched.
+    expect(await runCli(['unbind', '--harness', 'antigravity'], makeIo(repo).io)).toBe(0)
+    expect(await resolveActiveProfile(sub, home, { harnessKind: 'antigravity' })).toBeNull()
+    expect((await resolveActiveProfile(sub, home, { harnessKind: 'claude-code' }))?.profile).toBe('cc-prof')
+  })
+})
+
+describe('MCP server --profile arg parsing and multi-profile inbox aggregation', () => {
+  it('parses --profile <name> and --profile=<name>, rejecting unknown or invalid args', () => {
+    expect(parseMcpServerArgs([])).toEqual({})
+    expect(parseMcpServerArgs(['--profile', 'ops-agent'])).toEqual({ profile: 'ops-agent' })
+    expect(parseMcpServerArgs(['--profile=dev-agent'])).toEqual({ profile: 'dev-agent' })
+    expect(() => parseMcpServerArgs(['--profile'])).toThrow(/Missing profile name/)
+    expect(() => parseMcpServerArgs(['--profile', 'BadCase'])).toThrow(/Invalid profile name/)
+    expect(() => parseMcpServerArgs(['--unknown'])).toThrow(/Unknown MCP server option/)
+  })
+
+  it('aggregates live inbox counts across profile-scoped MCP servers sharing one parent process', () => {
+    const dir = tempHome()
+    writeInboxState({ questions: 1, messages: 2 }, 4242, dir, process.pid, 'ops')
+    writeInboxState({ questions: 2, messages: 1 }, 4242, dir, process.pid, 'dev')
+
+    const total = readAllInboxStates(4242, dir, () => true)
+    expect(total).toMatchObject({ questions: 3, messages: 3, pid: process.pid })
   })
 })

@@ -1,4 +1,4 @@
-import { hookOwners, inboxReminder, readInboxState } from '@skaile/harness-core'
+import { hookOwners, inboxReminder, readAllInboxStates } from '@skaile/harness-core'
 
 /**
  * The plugin's UserPromptSubmit hook: when questions or messages from Skaile are waiting, it
@@ -6,7 +6,7 @@ import { hookOwners, inboxReminder, readInboxState } from '@skaile/harness-core'
  */
 try {
   const state = hookOwners()
-    .map((owner) => readInboxState(owner))
+    .map((owner) => readAllInboxStates(owner))
     .find((found) => found !== null)
   const line = inboxReminder(state ?? null)
   if (line) {
