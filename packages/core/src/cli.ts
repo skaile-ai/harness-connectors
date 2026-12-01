@@ -264,6 +264,10 @@ async function runBind(args: string[], cwd: string, io: CliIo): Promise<number> 
     io.write(`${parsed.error}\n`)
     return 1
   }
+  if (parsed.positionals.length > 2) {
+    io.write(`Unexpected argument: ${parsed.positionals[2]}\n`)
+    return 1
+  }
   const [rawProfile, rawDir] = parsed.positionals
   if (!rawProfile) {
     io.write(`Usage: node "${io.cliPath}" bind <profile> [dir] [--harness <kind>]\n`)
@@ -297,6 +301,10 @@ async function runUnbind(args: string[], cwd: string, io: CliIo): Promise<number
     io.write(`${parsed.error}\n`)
     return 1
   }
+  if (parsed.positionals.length > 1) {
+    io.write(`Unexpected argument: ${parsed.positionals[1]}\n`)
+    return 1
+  }
   const target = parsed.positionals[0] ?? cwd
   const result = await unbindDirectory(target, io.home, { harnessKind: parsed.harnessKind })
   const scope = result.harnessKind ? ` (harness "${result.harnessKind}")` : ''
@@ -322,6 +330,10 @@ async function runList(args: string[], cwd: string, io: CliIo): Promise<number> 
   const parsed = parseHarnessAndPositionals(args)
   if ('error' in parsed) {
     io.write(`${parsed.error}\n`)
+    return 1
+  }
+  if (parsed.positionals.length > 0) {
+    io.write(`Unexpected argument: ${parsed.positionals[0]}\n`)
     return 1
   }
   const profiles = await readProfiles(io.home)
@@ -391,7 +403,17 @@ async function runDisconnect(args: string[], cwd: string, io: CliIo): Promise<nu
     io.write(`${parsed.error}\n`)
     return 1
   }
+  if (parsed.positionals.length > 1) {
+    io.write(`Unexpected argument: ${parsed.positionals[1]}\n`)
+    return 1
+  }
   const [rawProfile] = parsed.positionals
+  if (rawProfile && parsed.harnessKind) {
+    io.write(
+      `Cannot combine an explicit profile name with --harness on disconnect (disconnect removes the whole profile and its token). To detach one harness from this folder instead, run:\n  node "${io.cliPath}" unbind --harness ${parsed.harnessKind}\n`,
+    )
+    return 1
+  }
   let profile: string
   if (rawProfile) {
     try {

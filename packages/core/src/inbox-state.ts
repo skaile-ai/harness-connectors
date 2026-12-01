@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path'
 import type { InboxCounts } from './inbox.js'
 import { configDir } from './paths.js'
+import { assertValidProfileName } from './profiles.js'
 
 /**
  * The inbox counts an MCP server writes, so the plugin's hook (a separate process) can tell the
@@ -14,7 +15,8 @@ import { configDir } from './paths.js'
 export type InboxState = InboxCounts & { pid: number; updatedAt: string }
 
 export function inboxStatePath(owner: number, dir: string = configDir(), profile?: string): string {
-  return join(dir, profile ? `inbox-${owner}-${profile}.json` : `inbox-${owner}.json`)
+  const safeProfile = profile !== undefined ? assertValidProfileName(profile) : undefined
+  return join(dir, safeProfile ? `inbox-${owner}-${safeProfile}.json` : `inbox-${owner}.json`)
 }
 
 /** Writes the counts (mode 0600, atomically); an empty inbox removes the file. */
@@ -50,8 +52,12 @@ function readInboxStateFile(path: string): InboxState | null {
     const value = JSON.parse(readFileSync(path, 'utf8')) as Partial<InboxState>
     if (
       typeof value.pid === 'number' &&
+      typeof value.questions === 'number' &&
       Number.isSafeInteger(value.questions) &&
+      value.questions >= 0 &&
+      typeof value.messages === 'number' &&
       Number.isSafeInteger(value.messages) &&
+      value.messages >= 0 &&
       typeof value.updatedAt === 'string'
     ) {
       return value as InboxState
@@ -79,7 +85,9 @@ export function readAllInboxStates(
   const prefix = `inbox-${owner}-`
   let files: string[]
   try {
-    files = readdirSync(dir).filter((name) => name === exact || (name.startsWith(prefix) && name.endsWith('.json')))
+    files = readdirSync(dir)
+      .filter((name) => name === exact || (name.startsWith(prefix) && name.endsWith('.json')))
+      .sort()
   } catch {
     return null
   }
@@ -94,7 +102,7 @@ export function readAllInboxStates(
     }
     questions += state.questions
     messages += state.messages
-    if (state.updatedAt >= latestAt) {
+    if (state.updatedAt > latestAt || (state.updatedAt === latestAt && (livePid === null || state.pid > livePid))) {
       latestAt = state.updatedAt
       livePid = state.pid
     }

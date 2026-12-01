@@ -152,6 +152,25 @@ export async function readHarnessBindings(home: string = realHome()): Promise<Re
   return (await readStoredBindings(home)).harnessBindings
 }
 
+function findDirKey<T>(
+  map: Record<string, T>,
+  canonical: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (Object.hasOwn(map, canonical)) {
+    return canonical
+  }
+  if (platform === 'win32') {
+    const lower = canonical.toLowerCase()
+    for (const key of Object.keys(map)) {
+      if (key.toLowerCase() === lower) {
+        return key
+      }
+    }
+  }
+  return null
+}
+
 export async function bindDirectory(
   dir: string,
   rawProfile: string,
@@ -163,11 +182,13 @@ export async function bindDirectory(
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
   if (harnessKind) {
-    const existing = stored.harnessBindings[canonical] ?? (Object.create(null) as Record<string, string>)
+    const key = findDirKey(stored.harnessBindings, canonical) ?? canonical
+    const existing = stored.harnessBindings[key] ?? (Object.create(null) as Record<string, string>)
     existing[harnessKind] = profile
-    stored.harnessBindings[canonical] = existing
+    stored.harnessBindings[key] = existing
   } else {
-    stored.bindings[canonical] = profile
+    const key = findDirKey(stored.bindings, canonical) ?? canonical
+    stored.bindings[key] = profile
   }
   await writeStoredBindings(stored, home)
   return harnessKind ? { dir: canonical, profile, harnessKind } : { dir: canonical, profile }
@@ -182,23 +203,25 @@ export async function unbindDirectory(
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
   if (harnessKind) {
-    const perHarness = stored.harnessBindings[canonical]
-    if (!perHarness || !Object.hasOwn(perHarness, harnessKind)) {
+    const key = findDirKey(stored.harnessBindings, canonical)
+    const perHarness = key ? stored.harnessBindings[key] : undefined
+    if (!key || !perHarness || !Object.hasOwn(perHarness, harnessKind)) {
       return { dir: canonical, removed: false, harnessKind }
     }
     const previousProfile = perHarness[harnessKind]
     delete perHarness[harnessKind]
     if (Object.keys(perHarness).length === 0) {
-      delete stored.harnessBindings[canonical]
+      delete stored.harnessBindings[key]
     }
     await writeStoredBindings(stored, home)
     return { dir: canonical, removed: true, previousProfile, harnessKind }
   }
-  if (!Object.hasOwn(stored.bindings, canonical)) {
+  const key = findDirKey(stored.bindings, canonical)
+  if (!key) {
     return { dir: canonical, removed: false }
   }
-  const previousProfile = stored.bindings[canonical]
-  delete stored.bindings[canonical]
+  const previousProfile = stored.bindings[key]
+  delete stored.bindings[key]
   await writeStoredBindings(stored, home)
   return { dir: canonical, removed: true, previousProfile }
 }
@@ -275,7 +298,12 @@ export async function resolveBinding(
         match = { profile, boundDir }
       }
     }
-    if (match && (best === null || match.boundDir.length > best.boundDir.length)) {
+    if (
+      match &&
+      (best === null ||
+        match.boundDir.length > best.boundDir.length ||
+        (match.boundDir.length === best.boundDir.length && Boolean(match.harnessKind) && !best.harnessKind))
+    ) {
       best = match
     }
   }
