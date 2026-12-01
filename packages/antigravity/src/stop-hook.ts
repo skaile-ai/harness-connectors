@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { hookOwners, readInboxState } from '@skaile/harness-core'
+import { hookOwners, readAllInboxStates } from '@skaile/harness-core'
 import { evaluateStop, type StopInput } from './hook-logic.js'
 
 /**
@@ -10,7 +10,7 @@ try {
   const raw = readFileSync(0, 'utf8').trim()
   const input = (raw ? JSON.parse(raw) : {}) as StopInput
   const state = hookOwners()
-    .map((owner) => readInboxState(owner))
+    .map((owner) => readAllInboxStates(owner))
     .find((found) => found !== null)
   const output = evaluateStop(input, state ?? null)
   process.stdout.write(`${JSON.stringify(output)}\n`)

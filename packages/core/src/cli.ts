@@ -1,7 +1,9 @@
 import {
+  assertValidHarnessKind,
   bindDirectory,
   canonicalizeDir,
   readBindings,
+  readHarnessBindings,
   removeBindingsForProfile,
   resolveActiveProfile,
   unbindDirectory,
@@ -19,13 +21,14 @@ import { createTokenStore, isValidToken, type TokenStore } from './token-store.j
  *   `command <subcommand>` gives that one line. It never stores, replaces or removes a token:
  *   the command's `allowed-tools` stay in force for the model's whole turn, so a prompt-injected
  *   model could run it too.
- * - `cli.cjs connect [profile] [--api-url <url>] [--no-bind]` is the terminal path, and the only
- *   way to store a token: it reads the token from stdin (hidden when typed), stores it under
- *   `profile` (default: `default`), and binds the current directory unless `--no-bind` is given.
- * - `cli.cjs bind <profile> [dir]` binds a workspace directory to a named profile.
- * - `cli.cjs unbind [dir]` removes the binding for a workspace directory.
- * - `cli.cjs list` lists configured profiles and directory bindings.
- * - `cli.cjs disconnect [profile]` removes a profile's stored token and its bindings.
+ * - `cli.cjs connect [profile] [--api-url <url>] [--harness <kind>] [--no-bind]` is the terminal
+ *   path, and the only way to store a token: it reads the token from stdin (hidden when typed),
+ *   stores it under `profile` (default: `default`), and binds the current directory (optionally
+ *   scoped to `--harness <kind>`) unless `--no-bind` is given.
+ * - `cli.cjs bind <profile> [dir] [--harness <kind>]` binds a workspace directory to a profile.
+ * - `cli.cjs unbind [dir] [--harness <kind>]` removes a workspace binding.
+ * - `cli.cjs list [--harness <kind>]` lists configured profiles and directory bindings.
+ * - `cli.cjs disconnect [profile] [--harness <kind>]` removes a profile's token and bindings.
  * - `cli.cjs set-api-url <url>|--clear [--profile <name>]` trusts a Skaile API host other than
  *   skaile.ai (a self-hosted Skaile), globally or for one profile.
  *
@@ -48,7 +51,7 @@ export type CliIo = {
   cwd?: string
   /** Override home directory (used in tests). */
   home?: string
-  /** Environment variables (used in tests for `SKAILE_PROFILE`). */
+  /** Environment variables (used in tests). */
   env?: NodeJS.ProcessEnv
   /** Replaced in tests. */
   saveApiUrl?: (url: string | null) => Promise<string | null>
@@ -91,7 +94,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (mode === 'list' || mode === 'profiles') {
-    return runList(cwd, io)
+    return runList(rest, cwd, io)
   }
 
   if (mode === 'disconnect') {
@@ -107,21 +110,58 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       USAGE,
       '',
       'In a terminal:',
-      `  node "${io.cliPath}" connect [profile] [--api-url <url>] [--no-bind]  store a token and bind this folder`,
-      `  node "${io.cliPath}" bind <profile> [dir]                             bind a folder to a profile`,
-      `  node "${io.cliPath}" unbind [dir]                                     unbind a folder`,
-      `  node "${io.cliPath}" list                                             list profiles and folder bindings`,
-      `  node "${io.cliPath}" disconnect [profile]                             remove a profile's token and bindings`,
-      `  node "${io.cliPath}" set-api-url <url>|--clear [--profile <name>]     trust a self-hosted Skaile API`,
+      `  node "${io.cliPath}" connect [profile] [--harness <kind>] [--api-url <url>] [--no-bind]  store a token and bind this folder`,
+      `  node "${io.cliPath}" bind <profile> [dir] [--harness <kind>]                             bind a folder to a profile`,
+      `  node "${io.cliPath}" unbind [dir] [--harness <kind>]                                     unbind a folder`,
+      `  node "${io.cliPath}" list [--harness <kind>]                                             list profiles and folder bindings`,
+      `  node "${io.cliPath}" disconnect [profile] [--harness <kind>]                             remove a profile's token and bindings`,
+      `  node "${io.cliPath}" set-api-url <url>|--clear [--profile <name>]                        trust a self-hosted Skaile API`,
       '',
     ].join('\n'),
   )
   return mode === undefined || mode === 'help' || mode === '--help' ? 0 : 1
 }
 
+function parseHarnessAndPositionals(
+  args: string[],
+): { harnessKind?: string; positionals: string[] } | { error: string } {
+  let harnessKind: string | undefined
+  const positionals: string[] = []
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (!arg) continue
+    if (arg === '--harness') {
+      const next = args[i + 1]
+      if (!next) {
+        return { error: 'Missing value after --harness.' }
+      }
+      harnessKind = next
+      i += 1
+    } else if (arg.startsWith('--harness=')) {
+      harnessKind = arg.slice('--harness='.length)
+      if (!harnessKind) {
+        return { error: 'Missing value after --harness=.' }
+      }
+    } else if (arg.startsWith('-')) {
+      return { error: `Unknown option: ${arg}` }
+    } else {
+      positionals.push(arg)
+    }
+  }
+  if (harnessKind !== undefined) {
+    try {
+      harnessKind = assertValidHarnessKind(harnessKind)
+    } catch (error) {
+      return { error: (error as Error).message }
+    }
+  }
+  return { ...(harnessKind ? { harnessKind } : {}), positionals }
+}
+
 async function runConnect(args: string[], cwd: string, io: CliIo): Promise<number> {
   let profile = DEFAULT_PROFILE
   let apiUrl: string | undefined
+  let harnessKind: string | undefined
   let shouldBind = true
   let positionalProfileSet = false
 
@@ -144,6 +184,20 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
       apiUrl = arg.slice('--api-url='.length)
       if (!apiUrl) {
         io.write('Missing value after --api-url=.\n')
+        return 1
+      }
+    } else if (arg === '--harness') {
+      const next = args[i + 1]
+      if (!next) {
+        io.write('Missing value after --harness.\n')
+        return 1
+      }
+      harnessKind = next
+      i += 1
+    } else if (arg.startsWith('--harness=')) {
+      harnessKind = arg.slice('--harness='.length)
+      if (!harnessKind) {
+        io.write('Missing value after --harness=.\n')
         return 1
       }
     } else if (arg.startsWith('--profile=')) {
@@ -175,6 +229,9 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
     if (apiUrl !== undefined) {
       apiUrl = normalizeApiUrl(apiUrl.trim())
     }
+    if (harnessKind !== undefined) {
+      harnessKind = assertValidHarnessKind(harnessKind)
+    }
   } catch (error) {
     io.write(`${(error as Error).message}\n`)
     return 1
@@ -191,8 +248,9 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
   await upsertProfile(profile, apiUrl !== undefined ? { apiUrl } : {}, io.home)
   let bindNote = ''
   if (shouldBind) {
-    const bound = await bindDirectory(cwd, profile, io.home)
-    bindNote = ` Bound ${bound.dir} to profile "${profile}".`
+    const bound = await bindDirectory(cwd, profile, io.home, { harnessKind })
+    const scope = bound.harnessKind ? ` (harness "${bound.harnessKind}")` : ''
+    bindNote = ` Bound ${bound.dir}${scope} to profile "${profile}".`
   }
   io.write(
     `Stored the Skaile token for profile "${profile}" in ${stored.detail}.${bindNote} In Claude Code, run /skaile:skaile reconnect to connect.\n`,
@@ -201,9 +259,14 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
 }
 
 async function runBind(args: string[], cwd: string, io: CliIo): Promise<number> {
-  const [rawProfile, rawDir] = args
+  const parsed = parseHarnessAndPositionals(args)
+  if ('error' in parsed) {
+    io.write(`${parsed.error}\n`)
+    return 1
+  }
+  const [rawProfile, rawDir] = parsed.positionals
   if (!rawProfile) {
-    io.write(`Usage: node "${io.cliPath}" bind <profile> [dir]\n`)
+    io.write(`Usage: node "${io.cliPath}" bind <profile> [dir] [--harness <kind>]\n`)
     return 1
   }
   let profile: string
@@ -220,28 +283,51 @@ async function runBind(args: string[], cwd: string, io: CliIo): Promise<number> 
     )
     return 1
   }
-  const bound = await bindDirectory(rawDir ?? cwd, profile, io.home)
+  const bound = await bindDirectory(rawDir ?? cwd, profile, io.home, { harnessKind: parsed.harnessKind })
+  const scope = bound.harnessKind ? ` (harness "${bound.harnessKind}")` : ''
   io.write(
-    `Bound ${bound.dir} to Skaile profile "${bound.profile}". Run /skaile:skaile reconnect in that session to connect.\n`,
+    `Bound ${bound.dir}${scope} to Skaile profile "${bound.profile}". Run /skaile:skaile reconnect in that session to connect.\n`,
   )
   return 0
 }
 
 async function runUnbind(args: string[], cwd: string, io: CliIo): Promise<number> {
-  const target = args[0] ?? cwd
-  const result = await unbindDirectory(target, io.home)
+  const parsed = parseHarnessAndPositionals(args)
+  if ('error' in parsed) {
+    io.write(`${parsed.error}\n`)
+    return 1
+  }
+  const target = parsed.positionals[0] ?? cwd
+  const result = await unbindDirectory(target, io.home, { harnessKind: parsed.harnessKind })
+  const scope = result.harnessKind ? ` (harness "${result.harnessKind}")` : ''
   if (!result.removed) {
-    io.write(`No Skaile binding found for ${result.dir}.\n`)
+    if (!result.harnessKind) {
+      const harnessMap = (await readHarnessBindings(io.home))[result.dir]
+      if (harnessMap && Object.keys(harnessMap).length > 0) {
+        const kinds = Object.keys(harnessMap).sort().join(', ')
+        io.write(
+          `No generic Skaile binding found for ${result.dir} (harness-specific bindings exist for: ${kinds}; pass --harness <kind> to remove one).\n`,
+        )
+        return 0
+      }
+    }
+    io.write(`No Skaile binding found for ${result.dir}${scope}.\n`)
     return 0
   }
-  io.write(`Unbound ${result.dir} (was profile "${result.previousProfile}").\n`)
+  io.write(`Unbound ${result.dir}${scope} (was profile "${result.previousProfile}").\n`)
   return 0
 }
 
-async function runList(cwd: string, io: CliIo): Promise<number> {
+async function runList(args: string[], cwd: string, io: CliIo): Promise<number> {
+  const parsed = parseHarnessAndPositionals(args)
+  if ('error' in parsed) {
+    io.write(`${parsed.error}\n`)
+    return 1
+  }
   const profiles = await readProfiles(io.home)
   const bindings = await readBindings(io.home)
-  const active = await resolveActiveProfile(cwd, io.home).catch(() => null)
+  const harnessBindings = await readHarnessBindings(io.home)
+  const active = await resolveActiveProfile(cwd, io.home, { harnessKind: parsed.harnessKind }).catch(() => null)
   const globalApiUrl = await readSavedApiUrl(io.home).catch(() => null)
   const names = new Set<string>(Object.keys(profiles))
   // Include a legacy `default` token even if profiles.json has never been written.
@@ -261,28 +347,51 @@ async function runList(cwd: string, io: CliIo): Promise<number> {
   }
 
   lines.push('', 'Workspace bindings:')
-  const entries = Object.entries(bindings).sort(([a], [b]) => a.localeCompare(b))
-  if (entries.length === 0) {
+  const rows: { dir: string; harnessKind?: string; profile: string }[] = []
+  for (const [dir, profile] of Object.entries(bindings)) {
+    rows.push({ dir, profile })
+  }
+  for (const [dir, perHarness] of Object.entries(harnessBindings)) {
+    for (const [kind, profile] of Object.entries(perHarness)) {
+      rows.push({ dir, harnessKind: kind, profile })
+    }
+  }
+  rows.sort((a, b) => a.dir.localeCompare(b.dir) || (a.harnessKind ?? '').localeCompare(b.harnessKind ?? ''))
+  if (rows.length === 0) {
     lines.push('  (none)')
   } else {
-    for (const [dir, profile] of entries) {
-      const mark = active?.source === 'binding' && active.boundDir === dir ? '  <-- active for cwd' : ''
-      lines.push(`  - ${dir} -> ${profile}${mark}`)
+    for (const row of rows) {
+      const isActive =
+        active?.source === 'binding' &&
+        active.boundDir === row.dir &&
+        (active.harnessKind ?? undefined) === row.harnessKind
+      const scope = row.harnessKind ? ` [${row.harnessKind}]` : ''
+      const mark = isActive ? '  <-- active for cwd' : ''
+      lines.push(`  - ${row.dir}${scope} -> ${row.profile}${mark}`)
     }
   }
 
   lines.push('')
+  const harnessNote = parsed.harnessKind ? ` [${parsed.harnessKind}]` : ''
   if (active) {
-    lines.push(`Active for ${canonicalizeDir(cwd)}: ${active.profile} (bound at ${active.boundDir})`)
+    const scope = active.harnessKind ? `, harness "${active.harnessKind}"` : ''
+    lines.push(
+      `Active for ${canonicalizeDir(cwd)}${harnessNote}: ${active.profile} (bound at ${active.boundDir}${scope})`,
+    )
   } else {
-    lines.push(`Active for ${canonicalizeDir(cwd)}: none (not bound; fail-closed)`)
+    lines.push(`Active for ${canonicalizeDir(cwd)}${harnessNote}: none (not bound; fail-closed)`)
   }
   io.write(`${lines.join('\n')}\n`)
   return 0
 }
 
 async function runDisconnect(args: string[], cwd: string, io: CliIo): Promise<number> {
-  const [rawProfile] = args
+  const parsed = parseHarnessAndPositionals(args)
+  if ('error' in parsed) {
+    io.write(`${parsed.error}\n`)
+    return 1
+  }
+  const [rawProfile] = parsed.positionals
   let profile: string
   if (rawProfile) {
     try {
@@ -292,7 +401,7 @@ async function runDisconnect(args: string[], cwd: string, io: CliIo): Promise<nu
       return 1
     }
   } else {
-    const active = await resolveActiveProfile(cwd, io.home)
+    const active = await resolveActiveProfile(cwd, io.home, { harnessKind: parsed.harnessKind })
     if (!active) {
       io.write(
         `This folder is not bound to a Skaile profile. Pass a profile name explicitly (run \`list\` to see profiles):\n  node "${io.cliPath}" disconnect <profile>\n`,
@@ -304,7 +413,7 @@ async function runDisconnect(args: string[], cwd: string, io: CliIo): Promise<nu
   await storeFor(io, profile).clear()
   await removeProfile(profile, io.home)
   const removedDirs = await removeBindingsForProfile(profile, io.home)
-  const unbindNote = removedDirs.length > 0 ? ` Unbound ${removedDirs.length} folder(s).` : ''
+  const unbindNote = removedDirs.length > 0 ? ` Unbound ${removedDirs.length} binding(s).` : ''
   io.write(`Removed the stored Skaile token for profile "${profile}".${unbindNote}\n`)
   return 0
 }
@@ -355,7 +464,7 @@ async function runSetApiUrl(args: string[], io: CliIo): Promise<number> {
 }
 
 const connectLine = (io: CliIo) =>
-  `the user runs this in a terminal (in the project folder) and pastes the token when asked:\n\n  node "${io.cliPath}" connect <name>\n\n(or \`bind <name>\` to attach an existing profile). Then /skaile:skaile reconnect here.`
+  `the user runs this in a terminal (in the project folder) and pastes the token when asked:\n\n  node "${io.cliPath}" connect <name>\n\n(or \`bind <name> [--harness <kind>]\` to attach an existing profile). Then /skaile:skaile reconnect here.`
 
 /**
  * Anything the user typed that may hold a Skaile token, valid or not (`skr_test`, `token=skr_…`,

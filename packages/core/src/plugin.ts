@@ -21,6 +21,8 @@ export type PluginOptions = {
   tokens?: TokenStore
   /** Override home directory for profile/binding resolution (used in tests). */
   home?: string
+  /** Optional explicit profile pinned via a trusted `--profile <name>` MCP server flag. */
+  profileOverride?: string
   /** Optional custom profile resolver (overrides default binding resolution). */
   resolveProfile?: () => Promise<ResolvedProfile | null>
   /** Harness identifier sent in `hello.harnessKind` (default: `'claude-code'`). */
@@ -75,7 +77,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       }
       options.onInboxEntry?.(entry, inbox)
     },
-    onChange: (counts) => writeInboxState(counts, owner),
+    onChange: (counts) => writeInboxState(counts, owner, undefined, process.pid, options.profileOverride),
     log,
   })
   try {
@@ -93,7 +95,10 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       const resolveProfile =
         options.resolveProfile ??
         (async (): Promise<ResolvedProfile | null> => {
-          const active = await resolveActiveProfile(options.cwd, options.home)
+          const active = await resolveActiveProfile(options.cwd, options.home, {
+            harnessKind: options.harnessKind,
+            profileOverride: options.profileOverride,
+          })
           if (!active) {
             return null
           }
@@ -143,7 +148,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       client?.close()
       inbox.dispose()
       try {
-        clearInboxState(owner)
+        clearInboxState(owner, undefined, process.pid, options.profileOverride)
       } catch {
         // Best effort: the hook ignores a file whose process is gone.
       }

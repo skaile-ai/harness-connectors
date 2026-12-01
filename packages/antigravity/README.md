@@ -30,10 +30,37 @@ sharing credentials or colliding.
 
    ```bash
    node ~/.gemini/config/plugins/skaile/dist/cli.cjs list
-   node ~/.gemini/config/plugins/skaile/dist/cli.cjs bind <profile-name> [dir]
-   node ~/.gemini/config/plugins/skaile/dist/cli.cjs unbind [dir]
+   node ~/.gemini/config/plugins/skaile/dist/cli.cjs bind <profile-name> [dir] [--harness antigravity]
+   node ~/.gemini/config/plugins/skaile/dist/cli.cjs unbind [dir] [--harness antigravity]
    node ~/.gemini/config/plugins/skaile/dist/cli.cjs disconnect <profile-name>
    ```
+
+## Multiple channels in the same repository
+
+- **Per-harness bindings (e.g. Antigravity + Claude Code + Codex in the same repo):** pass
+  `--harness <kind>` when connecting or binding so each harness uses its own Skaile remote agent:
+
+  ```bash
+  node ~/.gemini/config/plugins/skaile/dist/cli.cjs connect agy-platform --harness antigravity
+  node ~/.gemini/config/plugins/skaile/dist/cli.cjs connect cc-platform --harness claude-code
+  ```
+
+- **Multiple pinned connections for distinct Antigravity agents:** pass `--profile <name>` to
+  `dist/mcp-server.cjs` in `~/.gemini/config/mcp_config.json` to expose separate MCP servers (for
+  example `skaile_ops` and `skaile_dev`) that individual custom agents can use independently:
+
+  ```json
+  {
+    "mcpServers": {
+      "skaile_ops": {
+        "command": "node",
+        "args": ["/Users/<you>/.gemini/config/plugins/skaile/dist/mcp-server.cjs", "--profile", "ops"],
+        "timeoutSeconds": -1,
+        "tools": { "wait_for_skaile_message": { "background": "always" } }
+      }
+    }
+  }
+  ```
 
 ## Bidirectional messaging
 

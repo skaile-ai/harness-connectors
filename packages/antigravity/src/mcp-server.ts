@@ -6,6 +6,7 @@ import {
   clientLabelFor,
   createTokenStore,
   loadConfig,
+  parseMcpServerArgs,
   type ResolvedProfile,
   readProfileApiUrl,
   resolveActiveProfile,
@@ -23,12 +24,14 @@ const ANTIGRAVITY_INSTRUCTIONS =
 
 /**
  * The Antigravity plugin's stdio MCP server. Resolves this workspace's bound Skaile connection
- * profile (fail-closed if unbound) using MCP roots or the parent Language Server's cwd when
- * launched inside PLUGIN_ROOT, exposes all Skaile tools plus `wait_for_skaile_message`, and
- * maintains the persistent Skaile connection while active. stdout is MCP, logs go to stderr.
+ * profile (fail-closed if unbound) using `--profile <name>`, MCP roots, or the parent Language
+ * Server's cwd when launched inside PLUGIN_ROOT, exposes all Skaile tools plus
+ * `wait_for_skaile_message`, and maintains the persistent Skaile connection while active.
+ * stdout is MCP, logs go to stderr.
  */
 async function main(): Promise<void> {
   const log = (message: string) => process.stderr.write(`[skaile] ${message}\n`)
+  const cliArgs = parseMcpServerArgs(process.argv.slice(2))
   const waiter = new InboundWaiter()
   let mcpServer: Server | undefined
 
@@ -39,8 +42,18 @@ async function main(): Promise<void> {
       pluginRoot: process.env.PLUGIN_ROOT,
       ppid: process.ppid,
     })
+    if (cliArgs.profile) {
+      const savedUrl = await readProfileApiUrl(cliArgs.profile)
+      const labelDir = dirs[0] ?? process.cwd()
+      return {
+        profile: cliArgs.profile,
+        config: loadConfig(process.env, savedUrl),
+        tokens: createTokenStore({ profile: cliArgs.profile }),
+        clientLabel: clientLabelFor(labelDir, process.ppid, 'Antigravity', cliArgs.profile),
+      }
+    }
     for (const dir of dirs) {
-      const active = await resolveActiveProfile(dir)
+      const active = await resolveActiveProfile(dir, undefined, { harnessKind: HARNESS_KIND })
       if (active) {
         const savedUrl = await readProfileApiUrl(active.profile)
         return {
@@ -56,6 +69,7 @@ async function main(): Promise<void> {
 
   const plugin = await startPlugin({
     env: process.env,
+    profileOverride: cliArgs.profile,
     resolveProfile,
     harnessKind: HARNESS_KIND,
     harnessName: 'Antigravity',
