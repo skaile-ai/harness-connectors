@@ -38,7 +38,9 @@ a hook that reminds Claude of waiting messages. Claude Code namespaces plugin co
    sessions) and bind different folders to different profiles — unbound folders stay disconnected
    (fail-closed), so multiple Claude Code windows can stay online simultaneously without
    interfering with each other. Use `bind <name> [dir]`, `unbind [dir]`, `list`, and
-   `disconnect <name>` in a terminal to manage profiles and bindings.
+   `disconnect <name>` in a terminal to manage profiles and bindings. For several windows in
+   the _same_ folder, bind it to a pool of profiles (see
+   [Several sessions in one folder](#several-sessions-in-one-folder)).
 
    Paste the token when it asks (the input is hidden). The token never enters the Claude Code
    conversation, its transcript or a model request, and it is not a process argument.
@@ -100,6 +102,60 @@ the other window reports `replaced`. The plugin never takes the connection over 
 windows would take turns forever). The one exception is its own connection: when that drops,
 the plugin keeps retrying through `in_use` for up to three minutes, since Skaile may not have
 noticed yet that the old connection is gone.
+
+### Several sessions in one folder
+
+A folder bound to one profile has one connection, so only one of its windows can be connected
+at a time. To connect several, create one remote agent per window you want online, store each
+token under its own profile (`connect <name> --no-bind`), and bind the folder to them as a pool:
+
+```
+node "<plugin>/dist/cli.cjs" bind alpha,beta,gamma [dir]
+```
+
+Each window then claims the first profile no other window on this machine holds, on its first
+Skaile tool call, and keeps it until it closes. A window whose profile Skaile reports as connected
+elsewhere (another machine) moves on to the next one. When every profile is held, the window gets
+`in_use` naming the holders and takes nothing away. `/skaile:skaile reconnect` there tries
+the members again, each with a plain connect, so a profile connected from elsewhere is left alone
+while another is free; only when every member is held does it take the first profile over. Link
+every agent of the pool to the Skaile sessions they should reach: which window becomes which agent
+is first come, first served. `list` shows which session holds which
+profile.
+
+The claim is `~/.config/skaile/claims/<profile>.json`, holding the pid of the window's MCP
+server. A claim whose process is gone (a crashed window) is taken over by the next window.
+
+Pools and reservations need the Claude Code plugin 0.1.2 or later, and the Antigravity plugin
+0.1.1 or later, everywhere on the machine: an older plugin treats a pool-only folder as unbound,
+and its `cli.cjs` drops pools and reservations from `bindings.json` whenever it rewrites the file
+(`bind`, `unbind`, `connect`). The Antigravity plugin does not claim from a pool: in a pool-bound
+folder it refuses to connect and says so; give it its own profile there with
+`bind <profile> [dir] --harness antigravity`, which wins over the pool.
+
+#### Pinning a session to one profile
+
+A long-lived window that Skaile sessions must reach as one known agent (a dispatcher, say) pins
+its profile with `SKAILE_PROFILE` when Claude Code starts:
+
+```
+node "<plugin>/dist/cli.cjs" reserve dispatcher [dir]   # once, in a terminal
+SKAILE_PROFILE=dispatcher claude
+```
+
+A project's settings can set environment variables too, so a pin is honoured only for a profile
+you allowed for that folder: its closest binding (the profile or the pool), or a profile reserved
+with `reserve` at that binding's folder or below it (undo with `unreserve`; `unbind` drops a folder's
+reservations too). A project with a binding of its own cannot pin a profile bound or reserved for a
+parent folder. A profile reserved in any folder is never handed out by any pool
+(the CLI refuses to put one in a pool, and a pool skips it if the file lists it anyway); a pinned pool member is
+skipped by the pool while the pinned window holds it. Any other pin fails with an
+error and connects nothing.
+
+Order of precedence: a `--profile` flag in the MCP server's own configuration, then the
+`SKAILE_PROFILE` pin, then the folder's pool, then its single binding (the closest bound folder
+wins; at the same folder, a harness-scoped binding wins over a pool, and binding a pool replaces a
+single binding there and the reverse).
 
 This needs a Skaile server that speaks protocol 1.1. An older server ignores the takeover
 request, so there the newest connection still wins.

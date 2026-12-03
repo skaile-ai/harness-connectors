@@ -5,6 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import {
   bindDirectory,
+  bindPool,
   createTokenStore,
   readProfileApiUrl,
   resolveActiveProfile,
@@ -14,6 +15,7 @@ import {
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { FakeServer } from '../../core/test/fake-server.js'
 import { TOKEN } from '../../core/test/helpers.js'
+import { resolveBoundProfile } from '../src/bound-profile.js'
 import { evaluatePreInvocation, evaluateStop } from '../src/hook-logic.js'
 import { CLIENT_VERSION, HARNESS_KIND } from '../src/version.js'
 import { InboundWaiter, WAIT_TOOL_DEFINITION, WAIT_TOOL_NAME } from '../src/wait-tool.js'
@@ -221,5 +223,20 @@ describe('Antigravity workspace directory resolution', () => {
       readParentCwd: () => '/should/not/be/called',
     })
     expect(resolved).toEqual([workspace])
+  })
+})
+
+describe('Antigravity and profile pools', () => {
+  it('refuses a pool-bound folder and uses a harness-scoped profile bound beside the pool', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'skaile-ag-pool-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const repo = join(home, 'repo')
+    mkdirSync(repo)
+    await bindPool(repo, ['alpha', 'beta'], home)
+    await expect(resolveBoundProfile([repo], home)).rejects.toThrow(
+      /bound to a pool of Skaile profiles \(alpha, beta\), which the Antigravity plugin does not support.*--harness antigravity/,
+    )
+    await bindDirectory(repo, 'ag', home, { harnessKind: HARNESS_KIND })
+    expect(await resolveBoundProfile([repo], home)).toMatchObject({ active: { profile: 'ag', source: 'binding' } })
   })
 })
