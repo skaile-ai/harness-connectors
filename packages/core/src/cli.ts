@@ -345,7 +345,13 @@ async function runBindPool(raw: string, dir: string, harnessKind: string | undef
   if (!(await requireTokens(names, io))) {
     return 1
   }
-  const bound = await bindPool(dir, names, io.home)
+  let bound: { dir: string; pool: string[] }
+  try {
+    bound = await bindPool(dir, names, io.home)
+  } catch (error) {
+    io.write(`${(error as Error).message}\n`)
+    return 1
+  }
   io.write(
     `Bound ${bound.dir} to the Skaile profile pool ${bound.pool.join(', ')}. Each session there claims the first free profile on its first Skaile tool call and keeps it.\n`,
   )
@@ -382,7 +388,13 @@ async function runReserve(mode: 'reserve' | 'unreserve', args: string[], cwd: st
   if (!(await requireTokens([profile], io))) {
     return 1
   }
-  const result = await reserveProfile(rawDir ?? cwd, profile, io.home)
+  let result: { dir: string; reserved: string[] }
+  try {
+    result = await reserveProfile(rawDir ?? cwd, profile, io.home)
+  } catch (error) {
+    io.write(`${(error as Error).message}\n`)
+    return 1
+  }
   io.write(
     `Sessions in ${result.dir} may now pin profile "${profile}": start the harness with ${PROFILE_PIN_ENV}=${profile}. A pool never hands it out.\n`,
   )

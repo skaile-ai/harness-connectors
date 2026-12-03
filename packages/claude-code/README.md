@@ -124,6 +124,10 @@ profile.
 The claim is `~/.config/skaile/claims/<profile>.json`, holding the pid of the window's MCP
 server. A claim whose process is gone (a crashed window) is taken over by the next window.
 
+Pools and reservations need plugin 0.1.2 or later everywhere on the machine (the Antigravity
+plugin too): an older plugin treats a pool-only folder as unbound, and its `cli.cjs` drops pools
+and reservations from `bindings.json` whenever it rewrites the file (`bind`, `unbind`, `connect`).
+
 #### Pinning a session to one profile
 
 A long-lived window that Skaile sessions must reach as one known agent (a dispatcher, say) pins
@@ -135,9 +139,12 @@ SKAILE_PROFILE=dispatcher claude
 ```
 
 A project's settings can set environment variables too, so a pin is honoured only for a profile
-you allowed for that folder or one of its parents: bound there, in its pool, or reserved with
-`reserve` (undo with `unreserve`). A reserved profile is never handed out by the pool; a pinned
-pool member is skipped by the pool while the pinned window holds it. Any other pin fails with an
+you allowed for that folder: its closest binding (the profile or the pool), or a profile reserved
+with `reserve` at that binding's folder or below it (undo with `unreserve`; `unbind` drops a folder's
+reservations too). A project with a binding of its own cannot pin a profile bound or reserved for a
+parent folder. A reserved profile is never handed out by a pool (the CLI refuses
+to put one in a pool, and a pool skips it if the file lists it anyway); a pinned pool member is
+skipped by the pool while the pinned window holds it. Any other pin fails with an
 error and connects nothing.
 
 Order of precedence: a `--profile` flag in the MCP server's own configuration, then the

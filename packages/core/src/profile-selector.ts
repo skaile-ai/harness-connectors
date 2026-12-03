@@ -114,6 +114,10 @@ export class ProfileSelector {
   }
 
   private hold(profile: string, force: boolean): void {
+    // A claim on another profile (the folder was rebound) is no longer this session's.
+    if (this.held && this.held !== profile) {
+      this.release()
+    }
     // Best effort for a single profile: Skaile's `in_use` stays the authority.
     if (tryClaim(profile, { ...this.claimOptions(), force })) {
       this.switchTo(profile)

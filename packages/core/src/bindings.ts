@@ -264,6 +264,12 @@ export async function bindPool(
   }
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
+  const overlap = pool.filter((p) => reservedFor(canonical, stored).has(p))
+  if (overlap.length > 0) {
+    throw new Error(
+      `${overlap.join(', ')} ${overlap.length === 1 ? 'is' : 'are'} reserved for pins at ${canonical} or a parent; a pool must not hand ${overlap.length === 1 ? 'it' : 'them'} out. Unreserve first, or leave ${overlap.length === 1 ? 'it' : 'them'} out of the pool.`,
+    )
+  }
   stored.pools[findDirKey(stored.pools, canonical) ?? canonical] = pool
   const key = findDirKey(stored.bindings, canonical)
   if (key) {
@@ -282,6 +288,13 @@ export async function reserveProfile(
   const profile = assertValidProfileName(rawProfile)
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
+  for (const [poolDir, pool] of Object.entries(stored.pools)) {
+    if ((isDirMatch(poolDir, canonical) || isDirMatch(canonical, poolDir)) && pool.includes(profile)) {
+      throw new Error(
+        `"${profile}" is in the pool bound at ${poolDir}; a reserved profile must not be handed out by a pool. Rebind that pool without it first.`,
+      )
+    }
+  }
   const key = findDirKey(stored.reserved, canonical) ?? canonical
   const list = stored.reserved[key] ?? []
   if (!list.includes(profile)) {
@@ -347,7 +360,14 @@ export async function unbindDirectory(
   }
   const key = findDirKey(stored.bindings, canonical)
   const poolKey = findDirKey(stored.pools, canonical)
+  const reservedKey = findDirKey(stored.reserved, canonical)
+  if (reservedKey) {
+    delete stored.reserved[reservedKey]
+  }
   if (!key && !poolKey) {
+    if (reservedKey) {
+      await writeStoredBindings(stored, home)
+    }
     return { dir: canonical, removed: false }
   }
   const previousProfile = key ? stored.bindings[key] : stored.pools[poolKey as string]?.join(',')
@@ -429,7 +449,10 @@ export async function resolveBinding(
 ): Promise<BindingMatch | null> {
   const canonical = canonicalizeDir(cwd)
   const harnessKind = options.harnessKind !== undefined ? assertValidHarnessKind(options.harnessKind) : undefined
-  const stored = await readStoredBindings(home)
+  return closestBinding(canonical, await readStoredBindings(home), harnessKind)
+}
+
+function closestBinding(canonical: string, stored: StoredBindings, harnessKind?: string): BindingMatch | null {
   const candidateDirs = new Set<string>([
     ...Object.keys(stored.bindings),
     ...Object.keys(stored.harnessBindings),
@@ -448,10 +471,10 @@ export async function resolveBinding(
         match = { profile, boundDir, harnessKind }
       }
     } else if (Object.hasOwn(stored.pools, boundDir)) {
-      const pool = stored.pools[boundDir]
-      if (pool?.[0]) {
-        match = { profile: pool[0], boundDir, pool }
-      }
+      // A reserved profile is for pins only, even when it is also listed in the pool.
+      const reserved = reservedFor(canonical, stored)
+      const pool = (stored.pools[boundDir] ?? []).filter((p) => !reserved.has(p))
+      match = { profile: pool[0] ?? '', boundDir, pool }
     } else if (Object.hasOwn(stored.bindings, boundDir)) {
       const profile = stored.bindings[boundDir]
       if (profile) {
@@ -471,8 +494,9 @@ export async function resolveBinding(
 }
 
 /**
- * The profiles a session in `cwd` may pin: every profile bound, pooled or reserved at `cwd` or
- * one of its ancestors (harness-scoped bindings only for `harnessKind`).
+ * The profiles a session in `cwd` may pin. Only the closest binding counts (its profile, or its
+ * pool), plus profiles reserved at that folder or below it: a pin in a project with a narrower
+ * binding of its own cannot reach a profile bound or reserved for a parent folder.
  */
 export async function pinnableProfiles(
   cwd: string,
@@ -481,24 +505,26 @@ export async function pinnableProfiles(
 ): Promise<Set<string>> {
   const canonical = canonicalizeDir(cwd)
   const stored = await readStoredBindings(home)
-  const allowed = new Set<string>()
-  for (const [dir, profile] of Object.entries(stored.bindings)) {
-    if (isDirMatch(canonical, dir)) allowed.add(profile)
-  }
-  if (options.harnessKind) {
-    for (const [dir, perHarness] of Object.entries(stored.harnessBindings)) {
-      const profile = perHarness[options.harnessKind]
-      if (profile && isDirMatch(canonical, dir)) allowed.add(profile)
-    }
-  }
-  for (const lists of [stored.pools, stored.reserved]) {
-    for (const [dir, list] of Object.entries(lists)) {
-      if (isDirMatch(canonical, dir)) {
-        for (const profile of list) allowed.add(profile)
-      }
+  const bound = closestBinding(canonical, stored, options.harnessKind)
+  const allowed = new Set<string>(bound ? (bound.pool ?? [bound.profile]) : [])
+  const floor = bound ? bound.boundDir.length : 0
+  for (const [dir, list] of Object.entries(stored.reserved)) {
+    if (isDirMatch(canonical, dir) && dir.length >= floor) {
+      for (const profile of list) allowed.add(profile)
     }
   }
   return allowed
+}
+
+/** Profiles reserved at `cwd` or any parent: a pool there never hands them out. */
+function reservedFor(canonical: string, stored: StoredBindings): Set<string> {
+  const out = new Set<string>()
+  for (const [dir, list] of Object.entries(stored.reserved)) {
+    if (isDirMatch(canonical, dir)) {
+      for (const profile of list) out.add(profile)
+    }
+  }
+  return out
 }
 
 /**
@@ -536,6 +562,11 @@ export async function resolveActiveProfile(
     return { profile, source: 'pin' }
   }
   const bound = await resolveBinding(cwd, home, { harnessKind })
+  if (bound?.pool && bound.pool.length === 0) {
+    throw new Error(
+      `Every profile in the pool bound at ${bound.boundDir} is reserved for pins; none is left to hand out.`,
+    )
+  }
   if (bound) {
     return {
       profile: bound.profile,
