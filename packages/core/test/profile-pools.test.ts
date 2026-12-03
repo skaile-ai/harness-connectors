@@ -85,7 +85,7 @@ describe('profile claims', () => {
     expect(readClaim('alpha', home)?.pid).toBe(101)
   })
 
-  it('lets exactly one of many processes racing for a free or a stale profile hold it', async () => {
+  it('lets exactly one of many processes racing for a free profile hold it, and leaves a stale one held by a winner', async () => {
     const home = tempHome()
     const bundle = join(home, 'claim-child.cjs')
     await build({
@@ -95,7 +95,7 @@ describe('profile claims', () => {
           const [home, profile, goAt] = process.argv.slice(2)
           while (Date.now() < Number(goAt)) {}
           const won = tryClaim(profile, { home })
-          process.stdout.write(won ? 'won' : 'lost')
+          process.stdout.write(won ? 'won ' + process.pid : 'lost')
           setTimeout(() => process.exit(0), 1500)
         `,
         resolveDir: __dirname,
@@ -122,7 +122,7 @@ describe('profile claims', () => {
     }
     // Several races at once, so a narrow window is hit reliably rather than now and then.
     const fresh = await Promise.all(['f1', 'f2', 'f3', 'f4'].map(race))
-    expect(fresh.map((results) => results.filter((r) => r === 'won').length)).toEqual([1, 1, 1, 1])
+    expect(fresh.map((results) => results.filter((r) => r.startsWith('won')).length)).toEqual([1, 1, 1, 1])
 
     // Claims left by a process that has exited: every racer sees them stale and tries to break them.
     const dead = await new Promise<number>((resolve) => {
@@ -134,7 +134,14 @@ describe('profile claims', () => {
       expect(readClaim(profile, home)?.pid).toBe(dead)
     }
     const stale = await Promise.all(staleProfiles.map(race))
-    expect(stale.map((results) => results.filter((r) => r === 'won').length)).toEqual([1, 1, 1, 1])
+    // Breaking a stale claim can, in the three-way race claims.ts documents, leave two processes
+    // believing they hold it (Skaile's in_use then separates them). Guaranteed: the stale claim is
+    // gone, someone won, and the claim on disk is a winner's.
+    staleProfiles.forEach((profile, i) => {
+      const winners = (stale[i] ?? []).filter((r) => r.startsWith('won')).map((r) => Number(r.slice(4)))
+      expect(winners.length).toBeGreaterThanOrEqual(1)
+      expect(winners).toContain(readClaim(profile, home)?.pid)
+    })
   }, 30_000)
 
   it('releases only its own claim, and force takes a live one over', () => {
