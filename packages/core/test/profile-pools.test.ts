@@ -27,6 +27,7 @@ import { FakeServer } from './fake-server.js'
 import { MemoryTokenStore, makeClient, OTHER_TOKEN, TOKEN } from './helpers.js'
 
 const THIRD_TOKEN = `skr_${'c'.repeat(43)}`
+const FOURTH_TOKEN = `skr_${'d'.repeat(43)}`
 
 function tempHome(): string {
   const dir = mkdtempSync(join(tmpdir(), 'skaile-pools-test-'))
@@ -206,10 +207,20 @@ describe('pool and pin resolution', () => {
     await expect(reserveProfile(repo, 'beta', home)).rejects.toThrow(/is in the pool/)
     await expect(reserveProfile(home, 'beta', home)).rejects.toThrow(/is in the pool/)
 
+    // A reservation in a subfolder of the pool's folder: binding the pool afterwards is refused too.
+    const sub = join(repo, 'sub')
+    mkdirSync(sub)
+    await reserveProfile(sub, 'disp', home)
+    await expect(bindPool(repo, ['alpha', 'disp'], home)).rejects.toThrow(/disp is reserved for pins/)
+
     // A bindings file written by hand (or an older CLI) with the overlap: the pool skips it.
     const file = join(home, '.config', 'skaile', 'bindings.json')
     const stored = JSON.parse(readFileSync(file, 'utf8'))
     stored.pools[canonicalizeDir(repo)] = ['dispatcher', 'beta']
+    writeFileSync(file, JSON.stringify(stored))
+    expect(await resolveActiveProfile(repo, home)).toMatchObject({ source: 'pool', pool: ['beta'] })
+    // Reserved only in a subfolder: a session at the pool's own folder still never gets it.
+    stored.pools[canonicalizeDir(repo)] = ['disp', 'beta']
     writeFileSync(file, JSON.stringify(stored))
     expect(await resolveActiveProfile(repo, home)).toMatchObject({ source: 'pool', pool: ['beta'] })
     stored.pools[canonicalizeDir(repo)] = ['dispatcher']
@@ -277,11 +288,17 @@ describe('sessions sharing a folder bound to a pool', () => {
         [TOKEN]: { agentId: 'agent-alpha' },
         [OTHER_TOKEN]: { agentId: 'agent-beta' },
         [THIRD_TOKEN]: { agentId: 'agent-dispatcher' },
+        [FOURTH_TOKEN]: { agentId: 'agent-gamma' },
       },
     })
     await server.start()
     onTestFinished(() => server.stop())
-    const tokens: Record<string, string> = { alpha: TOKEN, beta: OTHER_TOKEN, dispatcher: THIRD_TOKEN }
+    const tokens: Record<string, string> = {
+      alpha: TOKEN,
+      beta: OTHER_TOKEN,
+      dispatcher: THIRD_TOKEN,
+      gamma: FOURTH_TOKEN,
+    }
     for (const [profile, token] of Object.entries(tokens)) {
       await createTokenStore({ profile, home, platform: 'win32' }).write(token)
       await upsertProfile(profile, { apiUrl: server.url }, home)
@@ -412,18 +429,36 @@ describe('sessions sharing a folder bound to a pool', () => {
     expect(pooled.plugin.client?.getStatus()).toMatchObject({ remoteAgentId: 'agent-beta' })
   })
 
-  it('reconnect in a full pool takes the first profile over, and only then', async () => {
-    const { home, start } = await setup()
+  it('reconnect takes a free profile when there is one, and takes the first one over only when the pool is full', async () => {
+    const { home, repo, start } = await setup()
+    await bindPool(repo, ['alpha', 'beta', 'gamma'], home)
+    const reconnect = (s: { mcp: Client }) => s.mcp.callTool({ name: 'skaile_reconnect', arguments: {} })
     const a = await start(1001)
     const b = await start(1002)
     await a.peers()
     await b.peers()
+
+    // gamma is free: reconnect takes it and displaces nobody.
     const c = await start(1003)
-    await c.mcp.callTool({ name: 'skaile_reconnect', arguments: {} })
-    expect(c.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-alpha' })
-    expect(readClaim('alpha', home)?.pid).toBe(1003)
-    await expect.poll(() => a.plugin.client?.getStatus()).toMatchObject({ state: 'stopped', reason: 'replaced' })
+    await reconnect(c)
+    expect(c.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-gamma' })
+    expect(a.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-alpha' })
     expect(b.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-beta' })
+
+    // The pool is full: reconnect takes the first profile over.
+    const d = await start(1004)
+    await reconnect(d)
+    expect(d.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-alpha' })
+    expect(readClaim('alpha', home)?.pid).toBe(1004)
+    await expect.poll(() => a.plugin.client?.getStatus()).toMatchObject({ state: 'stopped', reason: 'replaced' })
+
+    // The replaced session reconnects once gamma is free again: it takes gamma, not alpha back.
+    await c.shutdown()
+    await reconnect(a)
+    expect(a.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-gamma' })
+    expect(d.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-alpha' })
+    expect(readClaim('alpha', home)?.pid).toBe(1004)
+    expect(readClaim('gamma', home)?.pid).toBe(1001)
   })
 })
 

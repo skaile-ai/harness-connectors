@@ -264,7 +264,7 @@ export async function bindPool(
   }
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
-  const overlap = pool.filter((p) => reservedFor(canonical, stored).has(p))
+  const overlap = pool.filter((p) => reservedAroundPool(canonical, stored).has(p))
   if (overlap.length > 0) {
     throw new Error(
       `${overlap.join(', ')} ${overlap.length === 1 ? 'is' : 'are'} reserved for pins at ${canonical} or a parent; a pool must not hand ${overlap.length === 1 ? 'it' : 'them'} out. Unreserve first, or leave ${overlap.length === 1 ? 'it' : 'them'} out of the pool.`,
@@ -472,7 +472,7 @@ function closestBinding(canonical: string, stored: StoredBindings, harnessKind?:
       }
     } else if (Object.hasOwn(stored.pools, boundDir)) {
       // A reserved profile is for pins only, even when it is also listed in the pool.
-      const reserved = reservedFor(canonical, stored)
+      const reserved = reservedAroundPool(boundDir, stored)
       const pool = (stored.pools[boundDir] ?? []).filter((p) => !reserved.has(p))
       match = { profile: pool[0] ?? '', boundDir, pool }
     } else if (Object.hasOwn(stored.bindings, boundDir)) {
@@ -516,11 +516,14 @@ export async function pinnableProfiles(
   return allowed
 }
 
-/** Profiles reserved at `cwd` or any parent: a pool there never hands them out. */
-function reservedFor(canonical: string, stored: StoredBindings): Set<string> {
+/**
+ * Profiles reserved at a pool's folder, a parent or a subfolder of it: a pool never hands them out,
+ * since a session anywhere in the pool's folder could otherwise claim one meant for pins.
+ */
+function reservedAroundPool(poolDir: string, stored: StoredBindings): Set<string> {
   const out = new Set<string>()
   for (const [dir, list] of Object.entries(stored.reserved)) {
-    if (isDirMatch(canonical, dir)) {
+    if (isDirMatch(poolDir, dir) || isDirMatch(dir, poolDir)) {
       for (const profile of list) out.add(profile)
     }
   }

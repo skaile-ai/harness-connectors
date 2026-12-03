@@ -1,5 +1,5 @@
 import { type ActiveProfile, resolveActiveProfile } from './bindings.js'
-import { type ClaimOptions, claimHolder, releaseClaim, tryClaim } from './claims.js'
+import { type ClaimOptions, claimHolder, readClaim, releaseClaim, tryClaim } from './claims.js'
 import type { ResolveIntent } from './client.js'
 import { describeError, SkaileError } from './errors.js'
 
@@ -78,6 +78,10 @@ export class ProfileSelector {
 
   private pickFromPool(pool: string[], intent: ResolveIntent): string {
     const opts = this.claimOptions()
+    if (intent !== 'peek' && this.held && readClaim(this.held, this.options.home)?.pid !== (opts.pid ?? process.pid)) {
+      // Another session took this profile over (`replaced`): it is no longer this session's to keep.
+      this.held = null
+    }
     if (this.held && pool.includes(this.held) && !this.refused.has(this.held)) {
       if (intent !== 'peek') {
         this.hold(this.held, intent === 'takeover')

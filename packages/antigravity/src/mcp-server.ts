@@ -9,9 +9,9 @@ import {
   parseMcpServerArgs,
   type ResolvedProfile,
   readProfileApiUrl,
-  resolveActiveProfile,
   startPlugin,
 } from '@skaile/harness-core'
+import { resolveBoundProfile } from './bound-profile.js'
 import { CLIENT_VERSION, HARNESS_KIND } from './version.js'
 import { InboundWaiter, WAIT_TOOL_DEFINITION, WAIT_TOOL_NAME } from './wait-tool.js'
 import { resolveWorkspaceDirs } from './workspace-cwd.js'
@@ -52,19 +52,18 @@ async function main(): Promise<void> {
         clientLabel: clientLabelFor(labelDir, process.ppid, 'Antigravity', cliArgs.profile),
       }
     }
-    for (const dir of dirs) {
-      const active = await resolveActiveProfile(dir, undefined, { harnessKind: HARNESS_KIND })
-      if (active) {
-        const savedUrl = await readProfileApiUrl(active.profile)
-        return {
-          profile: active.profile,
-          config: loadConfig(process.env, savedUrl),
-          tokens: createTokenStore({ profile: active.profile }),
-          clientLabel: clientLabelFor(dir, process.ppid, 'Antigravity', active.profile),
-        }
-      }
+    const bound = await resolveBoundProfile(dirs)
+    if (!bound) {
+      return null
     }
-    return null
+    const { active, dir } = bound
+    const savedUrl = await readProfileApiUrl(active.profile)
+    return {
+      profile: active.profile,
+      config: loadConfig(process.env, savedUrl),
+      tokens: createTokenStore({ profile: active.profile }),
+      clientLabel: clientLabelFor(dir, process.ppid, 'Antigravity', active.profile),
+    }
   }
 
   const plugin = await startPlugin({

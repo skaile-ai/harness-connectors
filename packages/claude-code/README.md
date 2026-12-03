@@ -124,9 +124,12 @@ profile.
 The claim is `~/.config/skaile/claims/<profile>.json`, holding the pid of the window's MCP
 server. A claim whose process is gone (a crashed window) is taken over by the next window.
 
-Pools and reservations need plugin 0.1.2 or later everywhere on the machine (the Antigravity
-plugin too): an older plugin treats a pool-only folder as unbound, and its `cli.cjs` drops pools
-and reservations from `bindings.json` whenever it rewrites the file (`bind`, `unbind`, `connect`).
+Pools and reservations need the Claude Code plugin 0.1.2 or later, and the Antigravity plugin
+0.1.1 or later, everywhere on the machine: an older plugin treats a pool-only folder as unbound,
+and its `cli.cjs` drops pools and reservations from `bindings.json` whenever it rewrites the file
+(`bind`, `unbind`, `connect`). The Antigravity plugin does not claim from a pool: in a pool-bound
+folder it refuses to connect and says so; give it its own profile there with
+`bind <profile> [dir] --harness antigravity`, which wins over the pool.
 
 #### Pinning a session to one profile
 

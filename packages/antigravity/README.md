@@ -45,6 +45,11 @@ sharing credentials or colliding.
   node ~/.gemini/config/plugins/skaile/dist/cli.cjs connect cc-platform --harness claude-code
   ```
 
+- **Profile pools are for Claude Code:** a folder bound to a pool (`bind a,b,c [dir]`) lets each
+  Claude Code session claim its own profile. Antigravity does not claim from a pool: in a
+  pool-bound folder it refuses to connect and says so. Bind it a profile of its own there with
+  `--harness antigravity`, which wins over the pool.
+
 - **Multiple pinned connections for distinct Antigravity agents:** pass `--profile <name>` to
   `dist/mcp-server.cjs` in `~/.gemini/config/mcp_config.json` to expose separate MCP servers (for
   example `skaile_ops` and `skaile_dev`) that individual custom agents can use independently:

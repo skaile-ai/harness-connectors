@@ -16,7 +16,10 @@ import { assertValidProfileName } from './profiles.js'
  * authority: a claim only keeps the sessions of this machine from queueing for the same agent.
  *
  * Limits: a pid the OS reused for an unrelated process keeps a stale claim alive until that
- * process exits; a claim that cannot be parsed counts as held for UNREADABLE_GRACE_MS, then as stale.
+ * process exits; a claim that cannot be parsed counts as held for UNREADABLE_GRACE_MS, then as stale;
+ * and in a three-way race (a breaker moves a live claim aside while a third claimant links its own
+ * into the gap) the first holder is left connected without a claim file. Skaile's `in_use` still
+ * keeps the two apart: the next session to want that profile costs one extra hop, nothing more.
  */
 
 export type ClaimRecord = {
