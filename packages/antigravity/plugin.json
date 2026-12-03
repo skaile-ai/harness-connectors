@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "skaile",
   "displayName": "Skaile",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Connect Antigravity to linked Skaile agent sessions for bidirectional messaging over the Skaile harness channel.",
   "author": {
     "name": "Skaile",
