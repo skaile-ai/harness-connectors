@@ -31,26 +31,47 @@ type BindingsFile = {
   bindings: Record<string, string>
   /** Canonical directory path -> { harnessKind -> profile name }. */
   harnessBindings?: Record<string, Record<string, string>>
+  /**
+   * Canonical directory path -> an ordered pool of profiles. Each session in the folder claims the
+   * first free one and keeps it (see claims.ts). Replaces a generic single binding at that folder.
+   */
+  pools?: Record<string, string[]>
+  /**
+   * Canonical directory path -> profiles a session in the folder may pin with `SKAILE_PROFILE`
+   * but that a pool never hands out, so a long-lived role session keeps a predictable agent.
+   */
+  reserved?: Record<string, string[]>
 }
 
 type StoredBindings = {
   bindings: Record<string, string>
   harnessBindings: Record<string, Record<string, string>>
+  pools: Record<string, string[]>
+  reserved: Record<string, string[]>
 }
 
+/** The environment variable that pins a session to one profile its folder allows. */
+export const PROFILE_PIN_ENV = 'SKAILE_PROFILE'
+
 export type ActiveProfile = {
+  /** The profile to use; for a pool, its first member (the plugin claims the actual one). */
   profile: string
-  source: 'override' | 'binding'
+  source: 'override' | 'pin' | 'binding' | 'pool'
   boundDir?: string
   /** Set when matched via a harness-scoped binding. */
   harnessKind?: string
+  /** Set when `source` is `pool`: the members, in claim order. */
+  pool?: string[]
 }
 
 export type BindingMatch = {
+  /** The bound profile; for a pool, its first member. */
   profile: string
   boundDir: string
   /** Set when matched via a harness-scoped binding. */
   harnessKind?: string
+  /** Set when the folder is bound to a pool. */
+  pool?: string[]
 }
 
 function bindingsFilePath(home: string): string {
@@ -78,16 +99,45 @@ function stripTrailingSep(path: string): string {
   return path
 }
 
+function emptyStored(): StoredBindings {
+  return {
+    bindings: Object.create(null) as Record<string, string>,
+    harnessBindings: Object.create(null) as Record<string, Record<string, string>>,
+    pools: Object.create(null) as Record<string, string[]>,
+    reserved: Object.create(null) as Record<string, string[]>,
+  }
+}
+
+/** Valid, de-duplicated profile names from a stored list; null when none is left. */
+function readProfileList(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) {
+    return null
+  }
+  const names = [...new Set(raw.filter((p): p is string => typeof p === 'string' && isValidProfileName(p)))]
+  return names.length > 0 ? names : null
+}
+
+function readDirLists(raw: unknown): Record<string, string[]> {
+  const out = Object.create(null) as Record<string, string[]>
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return out
+  }
+  for (const [dir, list] of Object.entries(raw as Record<string, unknown>)) {
+    const names = readProfileList(list)
+    if (dir.trim() && names) {
+      out[stripTrailingSep(dir)] = names
+    }
+  }
+  return out
+}
+
 async function readStoredBindings(home: string = realHome()): Promise<StoredBindings> {
   let raw: string
   try {
     raw = await readFile(bindingsFilePath(home), 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return {
-        bindings: Object.create(null) as Record<string, string>,
-        harnessBindings: Object.create(null) as Record<string, Record<string, string>>,
-      }
+      return emptyStored()
     }
     throw new Error(`Cannot read Skaile bindings (${bindingsFilePath(home)}): ${(error as Error).message}`)
   }
@@ -97,13 +147,10 @@ async function readStoredBindings(home: string = realHome()): Promise<StoredBind
   } catch (error) {
     throw new Error(`Skaile bindings file is not valid JSON (${bindingsFilePath(home)}): ${(error as Error).message}`)
   }
-  const bindings: Record<string, string> = Object.create(null) as Record<string, string>
-  const harnessBindings: Record<string, Record<string, string>> = Object.create(null) as Record<
-    string,
-    Record<string, string>
-  >
+  const stored = emptyStored()
+  const { bindings, harnessBindings } = stored
   if (!parsed || typeof parsed !== 'object') {
-    return { bindings, harnessBindings }
+    return stored
   }
   const obj = parsed as Record<string, unknown>
   if (obj.bindings && typeof obj.bindings === 'object' && !Array.isArray(obj.bindings)) {
@@ -132,7 +179,9 @@ async function readStoredBindings(home: string = realHome()): Promise<StoredBind
       }
     }
   }
-  return { bindings, harnessBindings }
+  stored.pools = readDirLists(obj.pools)
+  stored.reserved = readDirLists(obj.reserved)
+  return stored
 }
 
 async function writeStoredBindings(stored: StoredBindings, home: string): Promise<void> {
@@ -140,6 +189,8 @@ async function writeStoredBindings(stored: StoredBindings, home: string): Promis
     version: 1,
     bindings: stored.bindings,
     ...(Object.keys(stored.harnessBindings).length > 0 ? { harnessBindings: stored.harnessBindings } : {}),
+    ...(Object.keys(stored.pools).length > 0 ? { pools: stored.pools } : {}),
+    ...(Object.keys(stored.reserved).length > 0 ? { reserved: stored.reserved } : {}),
   }
   await writePrivateFile(configDir(home), bindingsFilePath(home), `${JSON.stringify(payload, null, 2)}\n`)
 }
@@ -189,9 +240,87 @@ export async function bindDirectory(
   } else {
     const key = findDirKey(stored.bindings, canonical) ?? canonical
     stored.bindings[key] = profile
+    const poolKey = findDirKey(stored.pools, canonical)
+    if (poolKey) {
+      delete stored.pools[poolKey]
+    }
   }
   await writeStoredBindings(stored, home)
   return harnessKind ? { dir: canonical, profile, harnessKind } : { dir: canonical, profile }
+}
+
+/**
+ * Binds a folder to an ordered pool of profiles: each session there claims the first free one.
+ * It replaces a generic single binding at that folder (a harness-scoped one still wins).
+ */
+export async function bindPool(
+  dir: string,
+  rawProfiles: string[],
+  home: string = realHome(),
+): Promise<{ dir: string; pool: string[] }> {
+  const pool = [...new Set(rawProfiles.map((p) => assertValidProfileName(p)))]
+  if (pool.length === 0) {
+    throw new Error('A pool needs at least one profile.')
+  }
+  const canonical = canonicalizeDir(dir)
+  const stored = await readStoredBindings(home)
+  stored.pools[findDirKey(stored.pools, canonical) ?? canonical] = pool
+  const key = findDirKey(stored.bindings, canonical)
+  if (key) {
+    delete stored.bindings[key]
+  }
+  await writeStoredBindings(stored, home)
+  return { dir: canonical, pool }
+}
+
+/** Lets sessions in `dir` pin `profile` with `SKAILE_PROFILE`, without a pool handing it out. */
+export async function reserveProfile(
+  dir: string,
+  rawProfile: string,
+  home: string = realHome(),
+): Promise<{ dir: string; reserved: string[] }> {
+  const profile = assertValidProfileName(rawProfile)
+  const canonical = canonicalizeDir(dir)
+  const stored = await readStoredBindings(home)
+  const key = findDirKey(stored.reserved, canonical) ?? canonical
+  const list = stored.reserved[key] ?? []
+  if (!list.includes(profile)) {
+    list.push(profile)
+  }
+  stored.reserved[key] = list
+  await writeStoredBindings(stored, home)
+  return { dir: canonical, reserved: list }
+}
+
+export async function unreserveProfile(
+  dir: string,
+  rawProfile: string,
+  home: string = realHome(),
+): Promise<{ dir: string; removed: boolean }> {
+  const profile = assertValidProfileName(rawProfile)
+  const canonical = canonicalizeDir(dir)
+  const stored = await readStoredBindings(home)
+  const key = findDirKey(stored.reserved, canonical)
+  const list = key ? stored.reserved[key] : undefined
+  if (!key || !list?.includes(profile)) {
+    return { dir: canonical, removed: false }
+  }
+  const rest = list.filter((p) => p !== profile)
+  if (rest.length > 0) {
+    stored.reserved[key] = rest
+  } else {
+    delete stored.reserved[key]
+  }
+  await writeStoredBindings(stored, home)
+  return { dir: canonical, removed: true }
+}
+
+export async function readPools(home: string = realHome()): Promise<Record<string, string[]>> {
+  return (await readStoredBindings(home)).pools
+}
+
+export async function readReserved(home: string = realHome()): Promise<Record<string, string[]>> {
+  return (await readStoredBindings(home)).reserved
 }
 
 export async function unbindDirectory(
@@ -217,11 +346,17 @@ export async function unbindDirectory(
     return { dir: canonical, removed: true, previousProfile, harnessKind }
   }
   const key = findDirKey(stored.bindings, canonical)
-  if (!key) {
+  const poolKey = findDirKey(stored.pools, canonical)
+  if (!key && !poolKey) {
     return { dir: canonical, removed: false }
   }
-  const previousProfile = stored.bindings[key]
-  delete stored.bindings[key]
+  const previousProfile = key ? stored.bindings[key] : stored.pools[poolKey as string]?.join(',')
+  if (key) {
+    delete stored.bindings[key]
+  }
+  if (poolKey) {
+    delete stored.pools[poolKey]
+  }
   await writeStoredBindings(stored, home)
   return { dir: canonical, removed: true, previousProfile }
 }
@@ -245,6 +380,22 @@ export async function removeBindingsForProfile(rawProfile: string, home: string 
     }
     if (Object.keys(perHarness).length === 0) {
       delete stored.harnessBindings[dir]
+    }
+  }
+  for (const [label, lists] of [
+    ['pool', stored.pools],
+    ['reserved', stored.reserved],
+  ] as const) {
+    for (const [dir, list] of Object.entries(lists)) {
+      if (list.includes(profile)) {
+        removed.push(`${dir} [${label}]`)
+        const rest = list.filter((p) => p !== profile)
+        if (rest.length > 0) {
+          lists[dir] = rest
+        } else {
+          delete lists[dir]
+        }
+      }
     }
   }
   if (removed.length > 0) {
@@ -279,7 +430,11 @@ export async function resolveBinding(
   const canonical = canonicalizeDir(cwd)
   const harnessKind = options.harnessKind !== undefined ? assertValidHarnessKind(options.harnessKind) : undefined
   const stored = await readStoredBindings(home)
-  const candidateDirs = new Set<string>([...Object.keys(stored.bindings), ...Object.keys(stored.harnessBindings)])
+  const candidateDirs = new Set<string>([
+    ...Object.keys(stored.bindings),
+    ...Object.keys(stored.harnessBindings),
+    ...Object.keys(stored.pools),
+  ])
   let best: BindingMatch | null = null
   for (const boundDir of candidateDirs) {
     if (!isDirMatch(canonical, boundDir)) {
@@ -291,6 +446,11 @@ export async function resolveBinding(
       const profile = perHarness[harnessKind]
       if (profile) {
         match = { profile, boundDir, harnessKind }
+      }
+    } else if (Object.hasOwn(stored.pools, boundDir)) {
+      const pool = stored.pools[boundDir]
+      if (pool?.[0]) {
+        match = { profile: pool[0], boundDir, pool }
       }
     } else if (Object.hasOwn(stored.bindings, boundDir)) {
       const profile = stored.bindings[boundDir]
@@ -311,32 +471,78 @@ export async function resolveBinding(
 }
 
 /**
- * Resolves the active Skaile connection profile for a session running in `cwd`.
+ * The profiles a session in `cwd` may pin: every profile bound, pooled or reserved at `cwd` or
+ * one of its ancestors (harness-scoped bindings only for `harnessKind`).
+ */
+export async function pinnableProfiles(
+  cwd: string,
+  home: string = realHome(),
+  options: { harnessKind?: string } = {},
+): Promise<Set<string>> {
+  const canonical = canonicalizeDir(cwd)
+  const stored = await readStoredBindings(home)
+  const allowed = new Set<string>()
+  for (const [dir, profile] of Object.entries(stored.bindings)) {
+    if (isDirMatch(canonical, dir)) allowed.add(profile)
+  }
+  if (options.harnessKind) {
+    for (const [dir, perHarness] of Object.entries(stored.harnessBindings)) {
+      const profile = perHarness[options.harnessKind]
+      if (profile && isDirMatch(canonical, dir)) allowed.add(profile)
+    }
+  }
+  for (const lists of [stored.pools, stored.reserved]) {
+    for (const [dir, list] of Object.entries(lists)) {
+      if (isDirMatch(canonical, dir)) {
+        for (const profile of list) allowed.add(profile)
+      }
+    }
+  }
+  return allowed
+}
+
+/**
+ * Resolves the active Skaile connection profile for a session running in `cwd`. Precedence:
  *
- * Fail-closed: only a trusted `profileOverride` (e.g. a `--profile` CLI flag) or an explicit
- * directory binding in `~/.config/skaile/bindings.json` activates a profile. Environment
- * variables from project settings are intentionally NOT read here so an untrusted repo cannot
- * claim a profile.
+ * 1. `profileOverride`: a trusted `--profile` flag in the MCP server's own configuration.
+ * 2. A pin: `SKAILE_PROFILE` in `env`. A project's settings can set environment variables, so a
+ *    pin is honoured only for a profile the user already allowed for this folder in
+ *    `~/.config/skaile/bindings.json` (bound, in its pool, or reserved); any other pin fails.
+ * 3. The folder's binding: a pool (the plugin claims its first free member) or a single profile.
+ *
+ * Fail-closed: with none of these, no profile is active.
  */
 export async function resolveActiveProfile(
   cwd: string,
   home: string = realHome(),
-  overrideOrOptions?: string | { profileOverride?: string; harnessKind?: string },
+  overrideOrOptions?: string | { profileOverride?: string; harnessKind?: string; env?: NodeJS.ProcessEnv },
 ): Promise<ActiveProfile | null> {
-  const profileOverride = typeof overrideOrOptions === 'string' ? overrideOrOptions : overrideOrOptions?.profileOverride
-  const harnessKind = typeof overrideOrOptions === 'string' ? undefined : overrideOrOptions?.harnessKind
+  const options = typeof overrideOrOptions === 'string' ? { profileOverride: overrideOrOptions } : overrideOrOptions
+  const harnessKind = options?.harnessKind
 
-  const trimmed = profileOverride?.trim()
+  const trimmed = options?.profileOverride?.trim()
   if (trimmed) {
     return { profile: assertValidProfileName(trimmed), source: 'override' }
+  }
+  const pin = options?.env?.[PROFILE_PIN_ENV]?.trim()
+  if (pin) {
+    const profile = assertValidProfileName(pin)
+    const allowed = await pinnableProfiles(cwd, home, { harnessKind })
+    if (!allowed.has(profile)) {
+      throw new Error(
+        `${PROFILE_PIN_ENV}=${profile} is not allowed in ${canonicalizeDir(cwd)}: bind, pool or reserve that profile for this folder in a terminal first (cli.cjs reserve ${profile} <dir>).`,
+      )
+    }
+    return { profile, source: 'pin' }
   }
   const bound = await resolveBinding(cwd, home, { harnessKind })
   if (bound) {
     return {
       profile: bound.profile,
-      source: 'binding',
+      source: bound.pool ? 'pool' : 'binding',
       boundDir: bound.boundDir,
       ...(bound.harnessKind ? { harnessKind: bound.harnessKind } : {}),
+      ...(bound.pool ? { pool: bound.pool } : {}),
     }
   }
   return null

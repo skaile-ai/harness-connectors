@@ -79,7 +79,22 @@ export type ResolvedProfile = {
   config: Config
   tokens: TokenStore
   clientLabel?: string
+  /**
+   * Called when Skaile refuses this profile with `in_use`. Returns true when the resolver has
+   * another profile to try (a pool): the client then resolves again at once instead of stopping.
+   */
+  onInUse?: () => boolean
 }
+
+/**
+ * Why the client resolves the profile: `peek` (status, pre-checks; claims nothing), `connect`
+ * (a fresh connect), `next` (the previous profile was `in_use`; try another pool member) or
+ * `takeover` (`/skaile:skaile reconnect`).
+ */
+export type ResolveIntent = 'peek' | 'connect' | 'next' | 'takeover'
+
+/** At most this many pool members are tried in one connect before the client stops with `in_use`. */
+const MAX_PROFILE_HOPS = 16
 
 export type ClientOptions = {
   config?: Config
@@ -93,7 +108,7 @@ export type ClientOptions = {
    * Dynamically resolves the active connection profile (config, token store, label) before
    * connecting. Returning null fails closed with `not_bound`.
    */
-  resolveProfile?: () => Promise<ResolvedProfile | null>
+  resolveProfile?: (intent: ResolveIntent) => Promise<ResolvedProfile | null>
   /** Active profile name, when known statically. */
   profileName?: string
   /** Harness identifier sent in `hello.harnessKind` (e.g. `claude-code`, `antigravity`). */
@@ -186,8 +201,11 @@ export function clientLabelFor(cwd: string, pid: number, harnessName = 'Claude C
 export class SkaileClient {
   private config: Config | null
   private tokens: TokenStore | null
-  private readonly resolveProfileFn: (() => Promise<ResolvedProfile | null>) | undefined
+  private readonly resolveProfileFn: ((intent: ResolveIntent) => Promise<ResolvedProfile | null>) | undefined
   private profileName: string | null
+  private resolved: ResolvedProfile | null = null
+  /** Set by onInUse when the resolver offered another profile: connect() tries it at once. */
+  private hopPending = false
   private readonly harnessKind: string
   private readonly clientVersion: string
   private readonly openWs: OpenTransport
@@ -275,7 +293,7 @@ export class SkaileClient {
       return { bound: true, profile: this.profileName }
     }
     try {
-      const bound = await this.refreshProfile()
+      const bound = await this.refreshProfile('peek')
       return { bound, profile: this.profileName }
     } catch (error) {
       return { bound: false, profile: null, error: (error as Error).message }
@@ -286,11 +304,12 @@ export class SkaileClient {
    * Refreshes the active profile binding from disk/env when `resolveProfile` is configured.
    * Returns true if a profile is active, false if this workspace is unbound.
    */
-  private async refreshProfile(): Promise<boolean> {
+  private async refreshProfile(intent: ResolveIntent): Promise<boolean> {
     if (!this.resolveProfileFn) {
       return this.config !== null && this.tokens !== null
     }
-    const resolved = await this.resolveProfileFn()
+    const resolved = await this.resolveProfileFn(intent)
+    this.resolved = resolved
     if (!resolved) {
       this.profileName = null
       this.config = null
@@ -338,7 +357,7 @@ export class SkaileClient {
       }
       let bound: boolean
       try {
-        bound = await this.refreshProfile()
+        bound = await this.refreshProfile('peek')
       } catch (error) {
         const message = (error as Error).message
         this.stop('config_error', message, null)
@@ -541,18 +560,33 @@ export class SkaileClient {
     }
     if (!this.connecting) {
       this.clearRetry()
-      this.connecting = this.connectOnce().finally(() => {
+      this.connecting = this.connectHopping().finally(() => {
         this.connecting = null
       })
     }
     return this.connecting
   }
 
-  private async connectOnce(): Promise<void> {
+  /** One connect; when a pool member is `in_use`, the next one is tried within the same connect. */
+  private async connectHopping(): Promise<void> {
+    let intent: ResolveIntent = this.takeoverPending ? 'takeover' : 'connect'
+    for (let hop = 0; hop < MAX_PROFILE_HOPS; hop += 1) {
+      this.hopPending = false
+      await this.connectOnce(intent)
+      if (!this.hopPending || this.closed) {
+        return
+      }
+      intent = 'next'
+    }
+    this.hopPending = false
+    this.stop('in_use', describeError('in_use', 'every profile in this folder’s pool is in use.'), null)
+  }
+
+  private async connectOnce(intent: ResolveIntent): Promise<void> {
     let token: string | null
     try {
       if (this.resolveProfileFn) {
-        const bound = await this.refreshProfile()
+        const bound = await this.refreshProfile(intent)
         if (!bound || !this.tokens || !this.config) {
           this.takeoverPending = false
           this.stop('not_bound', describeError('not_bound'), null)
@@ -567,6 +601,10 @@ export class SkaileClient {
     } catch (error) {
       // A takeover asked for by a reconnect that never reached the server must not fire later.
       this.takeoverPending = false
+      if (error instanceof SkaileError && error.code === 'in_use') {
+        this.stop('in_use', error.message, null)
+        return
+      }
       this.stop('config_error', (error as Error).message, null)
       return
     }
@@ -831,6 +869,14 @@ export class SkaileClient {
   private onInUse(detail: string | undefined, token: string): void {
     if (this.droppedAt !== null && Date.now() - this.droppedAt < 2 * this.heartbeatTimeoutMs) {
       this.scheduleRetry(`in use (${detail ?? 'another connection is live'}); it may be this session's dropped one`)
+      return
+    }
+    if (this.resolved?.onInUse?.()) {
+      this.log(
+        `profile ${this.profileName ?? '?'} is in use (${detail ?? 'another connection is live'}); trying the next one in the pool`,
+      )
+      this.hopPending = true
+      this.status = { state: 'connecting', attempt: this.attempt }
       return
     }
     this.stop('in_use', describeError('in_use', detail), token)

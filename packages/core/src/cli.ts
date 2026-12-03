@@ -1,13 +1,20 @@
 import {
   assertValidHarnessKind,
   bindDirectory,
+  bindPool,
   canonicalizeDir,
+  PROFILE_PIN_ENV,
   readBindings,
   readHarnessBindings,
+  readPools,
+  readReserved,
   removeBindingsForProfile,
+  reserveProfile,
   resolveActiveProfile,
   unbindDirectory,
+  unreserveProfile,
 } from './bindings.js'
+import { claimHolder } from './claims.js'
 import { DEFAULT_API_URL, normalizeApiUrl, readSavedApiUrl, saveApiUrl } from './config.js'
 import { assertValidProfileName, DEFAULT_PROFILE, readProfiles, removeProfile, upsertProfile } from './profiles.js'
 import { createTokenStore, isValidToken, type TokenStore } from './token-store.js'
@@ -25,7 +32,10 @@ import { createTokenStore, isValidToken, type TokenStore } from './token-store.j
  *   path, and the only way to store a token: it reads the token from stdin (hidden when typed),
  *   stores it under `profile` (default: `default`), and binds the current directory (optionally
  *   scoped to `--harness <kind>`) unless `--no-bind` is given.
- * - `cli.cjs bind <profile> [dir] [--harness <kind>]` binds a workspace directory to a profile.
+ * - `cli.cjs bind <profile> [dir] [--harness <kind>]` binds a workspace directory to a profile;
+ *   `bind <a,b,c> [dir]` binds it to a pool, from which each session claims a free profile.
+ * - `cli.cjs reserve|unreserve <profile> [dir]` lets sessions in a folder pin a profile with
+ *   `SKAILE_PROFILE` without a pool handing it out.
  * - `cli.cjs unbind [dir] [--harness <kind>]` removes a workspace binding.
  * - `cli.cjs list [--harness <kind>]` lists configured profiles and directory bindings.
  * - `cli.cjs disconnect [profile] [--harness <kind>]` removes a profile's token and bindings.
@@ -89,6 +99,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return runBind(rest, cwd, io)
   }
 
+  if (mode === 'reserve' || mode === 'unreserve') {
+    return runReserve(mode, rest, cwd, io)
+  }
+
   if (mode === 'unbind') {
     return runUnbind(rest, cwd, io)
   }
@@ -112,6 +126,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       'In a terminal:',
       `  node "${io.cliPath}" connect [profile] [--harness <kind>] [--api-url <url>] [--no-bind]  store a token and bind this folder`,
       `  node "${io.cliPath}" bind <profile> [dir] [--harness <kind>]                             bind a folder to a profile`,
+      `  node "${io.cliPath}" bind <a,b,c> [dir]                                                  bind a folder to a pool: each session claims a free profile`,
+      `  node "${io.cliPath}" reserve|unreserve <profile> [dir]                                   let sessions there pin a profile with ${PROFILE_PIN_ENV}`,
       `  node "${io.cliPath}" unbind [dir] [--harness <kind>]                                     unbind a folder`,
       `  node "${io.cliPath}" list [--harness <kind>]                                             list profiles and folder bindings`,
       `  node "${io.cliPath}" disconnect [profile] [--harness <kind>]                             remove a profile's token and bindings`,
@@ -270,8 +286,11 @@ async function runBind(args: string[], cwd: string, io: CliIo): Promise<number> 
   }
   const [rawProfile, rawDir] = parsed.positionals
   if (!rawProfile) {
-    io.write(`Usage: node "${io.cliPath}" bind <profile> [dir] [--harness <kind>]\n`)
+    io.write(`Usage: node "${io.cliPath}" bind <profile>|<a,b,c> [dir] [--harness <kind>]\n`)
     return 1
+  }
+  if (rawProfile.includes(',')) {
+    return runBindPool(rawProfile, rawDir ?? cwd, parsed.harnessKind, io)
   }
   let profile: string
   try {
@@ -291,6 +310,81 @@ async function runBind(args: string[], cwd: string, io: CliIo): Promise<number> 
   const scope = bound.harnessKind ? ` (harness "${bound.harnessKind}")` : ''
   io.write(
     `Bound ${bound.dir}${scope} to Skaile profile "${bound.profile}". Run /skaile:skaile reconnect in that session to connect.\n`,
+  )
+  return 0
+}
+
+async function requireTokens(profiles: string[], io: CliIo): Promise<boolean> {
+  for (const profile of profiles) {
+    if (!(await storeFor(io, profile).read())) {
+      io.write(
+        `No token is stored for profile "${profile}". Store one first with:\n  node "${io.cliPath}" connect ${profile} --no-bind\n`,
+      )
+      return false
+    }
+  }
+  return true
+}
+
+async function runBindPool(raw: string, dir: string, harnessKind: string | undefined, io: CliIo): Promise<number> {
+  if (harnessKind) {
+    io.write('A pool binds every harness in the folder; --harness is not supported with a pool.\n')
+    return 1
+  }
+  let names: string[]
+  try {
+    names = raw
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => assertValidProfileName(p))
+  } catch (error) {
+    io.write(`${(error as Error).message}\n`)
+    return 1
+  }
+  if (!(await requireTokens(names, io))) {
+    return 1
+  }
+  const bound = await bindPool(dir, names, io.home)
+  io.write(
+    `Bound ${bound.dir} to the Skaile profile pool ${bound.pool.join(', ')}. Each session there claims the first free profile on its first Skaile tool call and keeps it.\n`,
+  )
+  return 0
+}
+
+async function runReserve(mode: 'reserve' | 'unreserve', args: string[], cwd: string, io: CliIo): Promise<number> {
+  const parsed = parseHarnessAndPositionals(args)
+  if ('error' in parsed) {
+    io.write(`${parsed.error}\n`)
+    return 1
+  }
+  const [rawProfile, rawDir, extra] = parsed.positionals
+  if (!rawProfile || extra || parsed.harnessKind) {
+    io.write(`Usage: node "${io.cliPath}" ${mode} <profile> [dir]\n`)
+    return 1
+  }
+  let profile: string
+  try {
+    profile = assertValidProfileName(rawProfile)
+  } catch (error) {
+    io.write(`${(error as Error).message}\n`)
+    return 1
+  }
+  if (mode === 'unreserve') {
+    const result = await unreserveProfile(rawDir ?? cwd, profile, io.home)
+    io.write(
+      result.removed
+        ? `Sessions in ${result.dir} can no longer pin profile "${profile}".\n`
+        : `Profile "${profile}" was not reserved for ${result.dir}.\n`,
+    )
+    return 0
+  }
+  if (!(await requireTokens([profile], io))) {
+    return 1
+  }
+  const result = await reserveProfile(rawDir ?? cwd, profile, io.home)
+  io.write(
+    `Sessions in ${result.dir} may now pin profile "${profile}": start the harness with ${PROFILE_PIN_ENV}=${profile}. A pool never hands it out.\n`,
   )
   return 0
 }
@@ -322,7 +416,9 @@ async function runUnbind(args: string[], cwd: string, io: CliIo): Promise<number
     io.write(`No Skaile binding found for ${result.dir}${scope}.\n`)
     return 0
   }
-  io.write(`Unbound ${result.dir}${scope} (was profile "${result.previousProfile}").\n`)
+  io.write(
+    `Unbound ${result.dir}${scope} (was ${result.previousProfile?.includes(',') ? 'pool' : 'profile'} "${result.previousProfile}").\n`,
+  )
   return 0
 }
 
@@ -339,7 +435,11 @@ async function runList(args: string[], cwd: string, io: CliIo): Promise<number> 
   const profiles = await readProfiles(io.home)
   const bindings = await readBindings(io.home)
   const harnessBindings = await readHarnessBindings(io.home)
-  const active = await resolveActiveProfile(cwd, io.home, { harnessKind: parsed.harnessKind }).catch(() => null)
+  const pools = await readPools(io.home)
+  const reserved = await readReserved(io.home)
+  const active = await resolveActiveProfile(cwd, io.home, { harnessKind: parsed.harnessKind, env: io.env }).catch(
+    () => null,
+  )
   const globalApiUrl = await readSavedApiUrl(io.home).catch(() => null)
   const names = new Set<string>(Object.keys(profiles))
   // Include a legacy `default` token even if profiles.json has never been written.
@@ -354,7 +454,11 @@ async function runList(args: string[], cwd: string, io: CliIo): Promise<number> 
     for (const name of [...names].sort()) {
       const hasToken = (await storeFor(io, name).read()) !== null
       const url = profiles[name]?.apiUrl ?? globalApiUrl ?? DEFAULT_API_URL
-      lines.push(`  - ${name} (${hasToken ? 'token stored' : 'no token'}, api: ${url})`)
+      const holder = claimHolder(name, { home: io.home })
+      const claim = holder
+        ? `, held by session pid ${holder.ppid ?? holder.pid}${holder.cwd ? ` in ${holder.cwd}` : ''}`
+        : ''
+      lines.push(`  - ${name} (${hasToken ? 'token stored' : 'no token'}, api: ${url}${claim})`)
     }
   }
 
@@ -368,13 +472,19 @@ async function runList(args: string[], cwd: string, io: CliIo): Promise<number> 
       rows.push({ dir, harnessKind: kind, profile })
     }
   }
+  for (const [dir, pool] of Object.entries(pools)) {
+    rows.push({ dir, profile: `pool ${pool.join(', ')}` })
+  }
+  for (const [dir, list] of Object.entries(reserved)) {
+    rows.push({ dir, profile: `reserved for pins: ${list.join(', ')}` })
+  }
   rows.sort((a, b) => a.dir.localeCompare(b.dir) || (a.harnessKind ?? '').localeCompare(b.harnessKind ?? ''))
   if (rows.length === 0) {
     lines.push('  (none)')
   } else {
     for (const row of rows) {
       const isActive =
-        active?.source === 'binding' &&
+        (active?.source === 'binding' || (active?.source === 'pool' && row.profile.startsWith('pool '))) &&
         active.boundDir === row.dir &&
         (active.harnessKind ?? undefined) === row.harnessKind
       const scope = row.harnessKind ? ` [${row.harnessKind}]` : ''
@@ -387,9 +497,15 @@ async function runList(args: string[], cwd: string, io: CliIo): Promise<number> 
   const harnessNote = parsed.harnessKind ? ` [${parsed.harnessKind}]` : ''
   if (active) {
     const scope = active.harnessKind ? `, harness "${active.harnessKind}"` : ''
-    lines.push(
-      `Active for ${canonicalizeDir(cwd)}${harnessNote}: ${active.profile} (bound at ${active.boundDir}${scope})`,
-    )
+    const what =
+      active.source === 'pool'
+        ? `a free profile of the pool ${active.pool?.join(', ')} (bound at ${active.boundDir})`
+        : active.source === 'pin'
+          ? `${active.profile} (pinned by ${PROFILE_PIN_ENV})`
+          : active.source === 'override'
+            ? `${active.profile} (--profile)`
+            : `${active.profile} (bound at ${active.boundDir}${scope})`
+    lines.push(`Active for ${canonicalizeDir(cwd)}${harnessNote}: ${what}`)
   } else {
     lines.push(`Active for ${canonicalizeDir(cwd)}${harnessNote}: none (not bound; fail-closed)`)
   }

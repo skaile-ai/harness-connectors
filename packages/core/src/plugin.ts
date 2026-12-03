@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import { resolveActiveProfile } from './bindings.js'
-import { clientLabelFor, type ResolvedProfile, SkaileClient } from './client.js'
+import { clientLabelFor, type ResolvedProfile, type ResolveIntent, SkaileClient } from './client.js'
 import { loadConfig } from './config.js'
 import { Inbox, type InboxEntry } from './inbox.js'
 import { clearInboxState, writeInboxState } from './inbox-state.js'
+import { ProfileSelector } from './profile-selector.js'
 import { assertValidProfileName, readProfileApiUrl } from './profiles.js'
 import { createMcpServer, type ExtraToolHandler, PeerNames, pushToChannel } from './server.js'
 import { createTokenStore, type TokenStore } from './token-store.js'
@@ -16,15 +16,20 @@ export type PluginOptions = {
   savedApiUrl?: string | null
   /**
    * Direct token store (used in tests). When omitted, the plugin resolves the active connection
-   * profile dynamically from `SKAILE_PROFILE` or `~/.config/skaile/bindings.json` (fail-closed).
+   * profile dynamically: `--profile`, then a `SKAILE_PROFILE` pin the folder allows, then the
+   * folder's pool or binding in `~/.config/skaile/bindings.json` (fail-closed).
    */
   tokens?: TokenStore
   /** Override home directory for profile/binding resolution (used in tests). */
   home?: string
   /** Optional explicit profile pinned via a trusted `--profile <name>` MCP server flag. */
   profileOverride?: string
+  /** Picks and claims the profile; replaced in tests (distinct claim pids in one process). */
+  profileSelector?: ProfileSelector
+  /** The token store of a profile; replaced in tests. Defaults to the OS keychain or the 0600 file. */
+  tokenStoreFor?: (profile: string) => TokenStore
   /** Optional custom profile resolver (overrides default binding resolution). */
-  resolveProfile?: () => Promise<ResolvedProfile | null>
+  resolveProfile?: (intent: ResolveIntent) => Promise<ResolvedProfile | null>
   /** Harness identifier sent in `hello.harnessKind` (default: `'claude-code'`). */
   harnessKind?: string
   /** Display name for `clientLabel` (default: `'Claude Code'`). */
@@ -68,6 +73,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
   const profileOverride =
     options.profileOverride !== undefined ? assertValidProfileName(options.profileOverride) : undefined
   let client: SkaileClient | null = null
+  let selector: ProfileSelector | null = null
   let configError = ''
   const names = new PeerNames(() => client)
   const mcp: { server?: ReturnType<typeof createMcpServer> } = {}
@@ -94,13 +100,23 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
         clientLabel: clientLabelFor(options.cwd, owner, harnessName, options.tokens.profile),
       })
     } else {
+      // The claim holds the MCP server's own pid: it lives exactly as long as this connection.
+      const profiles =
+        options.profileSelector ??
+        new ProfileSelector({
+          cwd: options.cwd,
+          home: options.home,
+          env: options.env,
+          profileOverride,
+          harnessKind: options.harnessKind,
+          pid: process.pid,
+          ppid: owner,
+        })
+      selector = options.resolveProfile ? null : profiles
       const resolveProfile =
         options.resolveProfile ??
-        (async (): Promise<ResolvedProfile | null> => {
-          const active = await resolveActiveProfile(options.cwd, options.home, {
-            harnessKind: options.harnessKind,
-            profileOverride,
-          })
+        (async (intent: ResolveIntent): Promise<ResolvedProfile | null> => {
+          const active = await profiles.select(intent)
           if (!active) {
             return null
           }
@@ -111,8 +127,11 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
           return {
             profile: active.profile,
             config: loadConfig(options.env, savedUrl),
-            tokens: createTokenStore({ profile: active.profile, home: options.home }),
+            tokens:
+              options.tokenStoreFor?.(active.profile) ??
+              createTokenStore({ profile: active.profile, home: options.home }),
             clientLabel: clientLabelFor(options.cwd, owner, harnessName, active.profile),
+            ...(active.pool ? { onInUse: () => profiles.onInUse(active.profile) } : {}),
           }
         })
       client = new SkaileClient({
@@ -148,6 +167,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
     server,
     shutdown: async () => {
       client?.close()
+      selector?.release()
       inbox.dispose()
       try {
         clearInboxState(owner, undefined, process.pid, profileOverride)
