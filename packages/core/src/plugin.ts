@@ -131,7 +131,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
               options.tokenStoreFor?.(active.profile) ??
               createTokenStore({ profile: active.profile, home: options.home }),
             clientLabel: clientLabelFor(options.cwd, owner, harnessName, active.profile),
-            ...(active.pool ? { onInUse: () => profiles.onInUse(active.profile) } : {}),
+            ...(active.pool ? { onInUse: () => profiles.onInUse(active.profile), takeover: active.takeover } : {}),
           }
         })
       client = new SkaileClient({

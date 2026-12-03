@@ -116,9 +116,11 @@ node "<plugin>/dist/cli.cjs" bind alpha,beta,gamma [dir]
 Each window then claims the first profile no other window on this machine holds, on its first
 Skaile tool call, and keeps it until it closes. A window whose profile Skaile reports as connected
 elsewhere (another machine) moves on to the next one. When every profile is held, the window gets
-`in_use` naming the holders and takes nothing away; `/skaile:skaile reconnect` there takes the
-first profile over. Link every agent of the pool to the Skaile sessions they should reach: which
-window becomes which agent is first come, first served. `list` shows which session holds which
+`in_use` naming the holders and takes nothing away. `/skaile:skaile reconnect` there tries
+the members again, each with a plain connect, so a profile connected from elsewhere is left alone
+while another is free; only when every member is held does it take the first profile over. Link
+every agent of the pool to the Skaile sessions they should reach: which window becomes which agent
+is first come, first served. `list` shows which session holds which
 profile.
 
 The claim is `~/.config/skaile/claims/<profile>.json`, holding the pid of the window's MCP
@@ -145,8 +147,8 @@ A project's settings can set environment variables too, so a pin is honoured onl
 you allowed for that folder: its closest binding (the profile or the pool), or a profile reserved
 with `reserve` at that binding's folder or below it (undo with `unreserve`; `unbind` drops a folder's
 reservations too). A project with a binding of its own cannot pin a profile bound or reserved for a
-parent folder. A reserved profile is never handed out by a pool (the CLI refuses
-to put one in a pool, and a pool skips it if the file lists it anyway); a pinned pool member is
+parent folder. A profile reserved in any folder is never handed out by any pool
+(the CLI refuses to put one in a pool, and a pool skips it if the file lists it anyway); a pinned pool member is
 skipped by the pool while the pinned window holds it. Any other pin fails with an
 error and connects nothing.
 

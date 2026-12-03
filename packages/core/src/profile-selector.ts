@@ -21,6 +21,11 @@ export type Selection = {
   source: ActiveProfile['source']
   /** Present for a pool: another member can be tried after `in_use`. */
   pool?: string[]
+  /**
+   * For a pool member: whether this connect asks Skaile to take the connection over. Only the
+   * forced fallback of a reconnect does; unset for any other profile (the client decides).
+   */
+  takeover?: boolean
 }
 
 /**
@@ -34,6 +39,10 @@ export class ProfileSelector {
   /** Pool members Skaile refused as `in_use` during the current connect. */
   private readonly refused = new Set<string>()
   private lastPool: string[] | undefined
+  /** Set by a reconnect (`takeover`) until the next plain connect: the full-pool fallback may force. */
+  private takeoverRound = false
+  /** The full-pool fallback already forced pool[0] in this round. */
+  private forced = false
 
   constructor(private readonly options: ProfileSelectorOptions) {}
 
@@ -64,6 +73,8 @@ export class ProfileSelector {
     }
     if (intent === 'connect' || intent === 'takeover') {
       this.refused.clear()
+      this.takeoverRound = intent === 'takeover'
+      this.forced = false
     }
     if (!active.pool) {
       this.lastPool = undefined
@@ -73,36 +84,44 @@ export class ProfileSelector {
       return { profile: active.profile, source: active.source }
     }
     this.lastPool = active.pool
-    return { profile: this.pickFromPool(active.pool, intent), source: 'pool', pool: active.pool }
+    return { ...this.pickFromPool(active.pool, intent), source: 'pool', pool: active.pool }
   }
 
-  private pickFromPool(pool: string[], intent: ResolveIntent): string {
+  /**
+   * A free member is tried with a plain connect even on a reconnect, so a member connected from
+   * elsewhere (another machine, an older plugin, Antigravity: no local claim) answers `in_use` and
+   * the next one is tried. Only when every member is held does a reconnect force the first one.
+   */
+  private pickFromPool(pool: string[], intent: ResolveIntent): { profile: string; takeover: boolean } {
     const opts = this.claimOptions()
     if (intent !== 'peek' && this.held && readClaim(this.held, this.options.home)?.pid !== (opts.pid ?? process.pid)) {
       // Another session took this profile over (`replaced`): it is no longer this session's to keep.
       this.held = null
     }
     if (this.held && pool.includes(this.held) && !this.refused.has(this.held)) {
+      // This session's own profile: a reconnect takes back its own (possibly dropped) connection.
       if (intent !== 'peek') {
         this.hold(this.held, intent === 'takeover')
       }
-      return this.held
+      return { profile: this.held, takeover: intent === 'takeover' }
     }
     const candidates = pool.filter((p) => !this.refused.has(p))
     if (intent === 'peek') {
-      return candidates.find((p) => claimHolder(p, opts) === null) ?? this.held ?? (pool[0] as string)
+      const free = candidates.find((p) => claimHolder(p, opts) === null) ?? this.held ?? (pool[0] as string)
+      return { profile: free, takeover: false }
     }
     for (const profile of candidates) {
       if (tryClaim(profile, opts)) {
         this.switchTo(profile)
-        return profile
+        return { profile, takeover: false }
       }
     }
-    if (intent === 'takeover' && pool[0]) {
+    if (this.takeoverRound && !this.forced && pool[0]) {
       // Every member is held: /skaile:skaile reconnect takes the first one over, as it would a single binding.
+      this.forced = true
       tryClaim(pool[0], { ...opts, force: true })
       this.switchTo(pool[0])
-      return pool[0]
+      return { profile: pool[0], takeover: true }
     }
     throw new SkaileError('in_use', describeError('in_use', this.describeBusyPool(pool)))
   }
@@ -148,7 +167,7 @@ export class ProfileSelector {
       releaseClaim(profile, { home: this.options.home, pid: this.options.pid })
       this.held = null
     }
-    return this.lastPool.some((p) => !this.refused.has(p))
+    return this.lastPool.some((p) => !this.refused.has(p)) || (this.takeoverRound && !this.forced)
   }
 
   /** Drops this session's claim (MCP server shutdown, or the folder became unbound). */

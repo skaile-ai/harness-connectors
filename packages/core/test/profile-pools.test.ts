@@ -207,6 +207,9 @@ describe('pool and pin resolution', () => {
     await expect(reserveProfile(repo, 'beta', home)).rejects.toThrow(/is in the pool/)
     await expect(reserveProfile(home, 'beta', home)).rejects.toThrow(/is in the pool/)
 
+    // Reserving in a subfolder of an existing pool's folder is refused.
+    await expect(reserveProfile(join(repo, 'x'), 'beta', home)).rejects.toThrow(/is in the pool/)
+
     // A reservation in a subfolder of the pool's folder: binding the pool afterwards is refused too.
     const sub = join(repo, 'sub')
     mkdirSync(sub)
@@ -226,6 +229,25 @@ describe('pool and pin resolution', () => {
     stored.pools[canonicalizeDir(repo)] = ['dispatcher']
     writeFileSync(file, JSON.stringify(stored))
     await expect(resolveActiveProfile(repo, home)).rejects.toThrow(/reserved for pins; none is left/)
+  })
+
+  it('keeps a profile reserved in an unrelated folder out of every pool', async () => {
+    const home = tempHome()
+    const a = join(home, 'a')
+    const b = join(home, 'b')
+    mkdirSync(a)
+    mkdirSync(b)
+    await reserveProfile(a, 'disp', home)
+    await expect(bindPool(b, ['disp', 'beta'], home)).rejects.toThrow(/disp is reserved for pins/)
+    await bindPool(b, ['beta', 'gamma'], home)
+    await expect(reserveProfile(a, 'gamma', home)).rejects.toThrow(/is in the pool bound at/)
+
+    // Written by hand or an older CLI: the pool in b still never offers disp.
+    const file = join(home, '.config', 'skaile', 'bindings.json')
+    const stored = JSON.parse(readFileSync(file, 'utf8'))
+    stored.pools[canonicalizeDir(b)] = ['disp', 'beta']
+    writeFileSync(file, JSON.stringify(stored))
+    expect(await resolveActiveProfile(b, home)).toMatchObject({ source: 'pool', pool: ['beta'] })
   })
 
   it('drops a held pool claim when the folder is rebound to a single profile', async () => {
@@ -391,6 +413,29 @@ describe('sessions sharing a folder bound to a pool', () => {
     expect(readClaim('alpha', home)).toBeNull()
   })
 
+  it('passes the environment to the default selector, so a pin works end to end', async () => {
+    const { home, repo } = await setup()
+    const [ct, st] = InMemoryTransport.createLinkedPair()
+    const plugin = await startPlugin({
+      env: { SKAILE_TRANSPORT: 'websocket', SKAILE_PROFILE: 'dispatcher' },
+      home,
+      transport: st,
+      owner: 4242,
+      cwd: repo,
+      log: () => undefined,
+      tokenStoreFor: (profile) => createTokenStore({ profile, home, platform: 'win32' }),
+    })
+    const mcp = new Client({ name: 'test', version: '0.1.0' })
+    await mcp.connect(ct)
+    onTestFinished(async () => {
+      await mcp.close()
+      await plugin.shutdown()
+    })
+    expect((await mcp.callTool({ name: 'list_skaile_peers', arguments: {} })).isError).toBeFalsy()
+    expect(plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-dispatcher' })
+    expect(readClaim('dispatcher', home)?.pid).toBe(process.pid)
+  })
+
   it('takes over the profile a crashed session left claimed', async () => {
     const { home, pids, start } = await setup()
     // A session that crashed: its claim is on disk, its process is gone.
@@ -427,6 +472,26 @@ describe('sessions sharing a folder bound to a pool', () => {
     const pooled = await start(1003)
     expect((await pooled.peers()).isError).toBeFalsy()
     expect(pooled.plugin.client?.getStatus()).toMatchObject({ remoteAgentId: 'agent-beta' })
+  })
+
+  it('reconnect leaves a member connected from elsewhere alone while another member is free', async () => {
+    const { server, start } = await setup()
+    // Held by a client with no local claim file (another machine, an older plugin, Antigravity).
+    const elsewhere = makeClient(server.url, new MemoryTokenStore(TOKEN), { transport: 'websocket' })
+    onTestFinished(() => elsewhere.close())
+    await elsewhere.ensureConnected()
+
+    const a = await start(1001)
+    await a.mcp.callTool({ name: 'skaile_reconnect', arguments: {} })
+    expect(a.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-beta' })
+    expect(elsewhere.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-alpha' })
+
+    // Now every member is held (alpha elsewhere, beta by a): only then does a reconnect force alpha.
+    const c = await start(1003)
+    await c.mcp.callTool({ name: 'skaile_reconnect', arguments: {} })
+    expect(c.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-alpha' })
+    await expect.poll(() => elsewhere.getStatus()).toMatchObject({ state: 'stopped', reason: 'replaced' })
+    expect(a.plugin.client?.getStatus()).toMatchObject({ state: 'connected', remoteAgentId: 'agent-beta' })
   })
 
   it('reconnect takes a free profile when there is one, and takes the first one over only when the pool is full', async () => {

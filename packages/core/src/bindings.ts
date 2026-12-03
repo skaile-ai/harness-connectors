@@ -264,10 +264,10 @@ export async function bindPool(
   }
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
-  const overlap = pool.filter((p) => reservedAroundPool(canonical, stored).has(p))
+  const overlap = pool.filter((p) => reservedAnywhere(stored).has(p))
   if (overlap.length > 0) {
     throw new Error(
-      `${overlap.join(', ')} ${overlap.length === 1 ? 'is' : 'are'} reserved for pins at ${canonical} or a parent; a pool must not hand ${overlap.length === 1 ? 'it' : 'them'} out. Unreserve first, or leave ${overlap.length === 1 ? 'it' : 'them'} out of the pool.`,
+      `${overlap.join(', ')} ${overlap.length === 1 ? 'is' : 'are'} reserved for pins; no pool may hand ${overlap.length === 1 ? 'it' : 'them'} out. Unreserve first, or leave ${overlap.length === 1 ? 'it' : 'them'} out of the pool.`,
     )
   }
   stored.pools[findDirKey(stored.pools, canonical) ?? canonical] = pool
@@ -289,7 +289,7 @@ export async function reserveProfile(
   const canonical = canonicalizeDir(dir)
   const stored = await readStoredBindings(home)
   for (const [poolDir, pool] of Object.entries(stored.pools)) {
-    if ((isDirMatch(poolDir, canonical) || isDirMatch(canonical, poolDir)) && pool.includes(profile)) {
+    if (pool.includes(profile)) {
       throw new Error(
         `"${profile}" is in the pool bound at ${poolDir}; a reserved profile must not be handed out by a pool. Rebind that pool without it first.`,
       )
@@ -472,7 +472,7 @@ function closestBinding(canonical: string, stored: StoredBindings, harnessKind?:
       }
     } else if (Object.hasOwn(stored.pools, boundDir)) {
       // A reserved profile is for pins only, even when it is also listed in the pool.
-      const reserved = reservedAroundPool(boundDir, stored)
+      const reserved = reservedAnywhere(stored)
       const pool = (stored.pools[boundDir] ?? []).filter((p) => !reserved.has(p))
       match = { profile: pool[0] ?? '', boundDir, pool }
     } else if (Object.hasOwn(stored.bindings, boundDir)) {
@@ -517,17 +517,11 @@ export async function pinnableProfiles(
 }
 
 /**
- * Profiles reserved at a pool's folder, a parent or a subfolder of it: a pool never hands them out,
- * since a session anywhere in the pool's folder could otherwise claim one meant for pins.
+ * Profiles reserved for pins in any folder: no pool hands them out, or a session elsewhere could
+ * take the agent a pinned session (a dispatcher, say) relies on.
  */
-function reservedAroundPool(poolDir: string, stored: StoredBindings): Set<string> {
-  const out = new Set<string>()
-  for (const [dir, list] of Object.entries(stored.reserved)) {
-    if (isDirMatch(poolDir, dir) || isDirMatch(dir, poolDir)) {
-      for (const profile of list) out.add(profile)
-    }
-  }
-  return out
+function reservedAnywhere(stored: StoredBindings): Set<string> {
+  return new Set(Object.values(stored.reserved).flat())
 }
 
 /**

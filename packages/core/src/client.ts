@@ -84,6 +84,11 @@ export type ResolvedProfile = {
    * another profile to try (a pool): the client then resolves again at once instead of stopping.
    */
   onInUse?: () => boolean
+  /**
+   * Whether this connect asks for `takeover`, when the resolver decides it per profile (a pool
+   * tries free members plainly even on a reconnect). Unset: a reconnect's takeover applies.
+   */
+  takeover?: boolean
 }
 
 /**
@@ -615,7 +620,7 @@ export class SkaileClient {
       this.stop('no_token', describeError('no_token'), null)
       return
     }
-    const takeover = this.takeoverPending
+    const takeover = this.resolved?.takeover ?? this.takeoverPending
     this.attempt += 1
     this.status = { state: 'connecting', attempt: this.attempt }
     const generation = ++this.generation
