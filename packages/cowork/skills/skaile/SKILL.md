@@ -1,4 +1,5 @@
 ---
+
 name: skaile
 description: Connect Claude Cowork to Skaile, or show and manage the connection (connect, status, reconnect, disconnect).
 argument-hint: connect | status | reconnect | disconnect

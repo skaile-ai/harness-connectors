@@ -1,4 +1,5 @@
 ---
+
 name: skaile-agents
 description: When and how to work with Skaile agents from Claude Cowork - asking linked Skaile sessions for shared project context, mail, documents or teammates' work, and answering their questions. Use when the user's task needs something a Skaile agent knows or can reach, or when a Skaile reminder says questions or messages are waiting.
 ---
