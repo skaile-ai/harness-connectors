@@ -112,11 +112,21 @@ export function readAllInboxStates(
 
 /**
  * The Claude Code processes the hook may belong to: its parent, and that one's parent (Claude Code
- * may run the hook command through a shell). The first with a state file wins.
+ * may run the hook command through a shell). The first with a state file wins. `depth` widens the
+ * walk up the process tree, for harnesses whose process layout is not known (Claude Cowork).
  */
-export function hookOwners(parent: number = process.ppid): number[] {
-  const grandparent = parentOf(parent)
-  return grandparent !== undefined && grandparent > 1 ? [parent, grandparent] : [parent]
+export function hookOwners(parent: number = process.ppid, depth = 2): number[] {
+  const owners = [parent]
+  let current = parent
+  while (owners.length < depth) {
+    const next = parentOf(current)
+    if (next === undefined || next <= 1 || owners.includes(next)) {
+      break
+    }
+    owners.push(next)
+    current = next
+  }
+  return owners
 }
 
 /** A process's parent: `/proc` on Linux, `ps` elsewhere (macOS); undefined when neither works. */
