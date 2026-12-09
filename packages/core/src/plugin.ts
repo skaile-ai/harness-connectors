@@ -7,7 +7,7 @@ import { Inbox, type InboxEntry } from './inbox.js'
 import { clearInboxState, writeInboxState } from './inbox-state.js'
 import { ProfileSelector } from './profile-selector.js'
 import { assertValidProfileName, readProfileApiUrl } from './profiles.js'
-import { createMcpServer, type ExtraToolHandler, PeerNames, pushToChannel } from './server.js'
+import { createMcpServer, type ExtraToolHandler, PeerNames, pushToChannel, type ToolCallInterceptor } from './server.js'
 import { createTokenStore, type TokenStore } from './token-store.js'
 import type { ToolDefinition } from './tools.js'
 
@@ -42,6 +42,8 @@ export type PluginOptions = {
   instructions?: string
   /** Optional harness-specific extra MCP tools. */
   extraTools?: ToolDefinition[]
+  /** Optionally handles or rejects a call using harness-provided MCP request metadata. */
+  interceptToolCall?: ToolCallInterceptor
   /** Handler for `extraTools`. */
   onExtraToolCall?: ExtraToolHandler
   /** Called whenever a new inbound Skaile question or message is ready for delivery. */
@@ -50,6 +52,8 @@ export type PluginOptions = {
   transport: Transport
   /** The parent harness process that started this server; the hook finds the state file by it. */
   owner: number
+  /** Disable the parent-PID inbox state file when hooks read the inbox through MCP. */
+  persistInboxState?: boolean
   cwd: string
   log: (message: string) => void
 }
@@ -85,7 +89,10 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       }
       options.onInboxEntry?.(entry, inbox)
     },
-    onChange: (counts) => writeInboxState(counts, owner, undefined, process.pid, profileOverride),
+    onChange:
+      options.persistInboxState === false
+        ? undefined
+        : (counts) => writeInboxState(counts, owner, undefined, process.pid, profileOverride),
     log,
   })
   try {
@@ -157,6 +164,7 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
     enableClaudeChannel,
     instructions: options.instructions,
     extraTools: options.extraTools,
+    interceptToolCall: options.interceptToolCall,
     onExtraToolCall: options.onExtraToolCall,
   })
   mcp.server = server
@@ -170,7 +178,9 @@ export async function startPlugin(options: PluginOptions): Promise<Plugin> {
       selector?.release()
       inbox.dispose()
       try {
-        clearInboxState(owner, undefined, process.pid, profileOverride)
+        if (options.persistInboxState !== false) {
+          clearInboxState(owner, undefined, process.pid, profileOverride)
+        }
       } catch {
         // Best effort: the hook ignores a file whose process is gone.
       }

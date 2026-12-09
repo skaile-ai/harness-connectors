@@ -1,0 +1,20 @@
+{
+  "name": "skaile",
+  "version": "0.1.0",
+  "description": "Connect Codex to linked Skaile agents for bidirectional messaging.",
+  "author": {
+    "name": "Skaile",
+    "url": "https://skaile.ai"
+  },
+  "homepage": "https://skaile.ai",
+  "repository": "https://github.com/skaile-ai/harness-connectors",
+  "license": "Apache-2.0",
+  "keywords": ["skaile", "agents", "collaboration", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Skaile",
+    "category": "Productivity"
+  }
+}

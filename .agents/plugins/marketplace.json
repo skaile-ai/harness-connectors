@@ -1,0 +1,15 @@
+{
+  "name": "skaile",
+  "interface": {
+    "displayName": "Skaile"
+  },
+  "plugins": [
+    {
+      "name": "skaile",
+      "source": {
+        "source": "local",
+        "path": "./packages/codex"
+      }
+    }
+  ]
+}

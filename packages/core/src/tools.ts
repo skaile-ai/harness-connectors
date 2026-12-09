@@ -7,7 +7,7 @@ import { describePeer, oneLine, resolvePeer } from './peers.js'
 export type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean }
 
 type JsonSchema = Record<string, unknown>
-export type ToolDefinition = { name: string; description: string; inputSchema: JsonSchema }
+export type ToolDefinition = { name: string; description: string; inputSchema: JsonSchema; _meta?: JsonSchema }
 
 const peerArg = {
   type: 'string',
@@ -76,7 +76,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
   {
     name: 'skaile_reconnect',
     description:
-      'Reconnect to Skaile with the stored token, taking the connection over from another Claude Code session, which then stops getting Skaile messages. Call it only when the user runs /skaile:skaile reconnect or asks for it here; never on your own, also not after an in_use error.',
+      'Reconnect to Skaile with the stored token, taking the connection over from another session, which then stops getting Skaile messages. Call it only when the user explicitly asks for a reconnect, including via /skaile:skaile reconnect. Never take over automatically, including after an in_use error.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
 ]

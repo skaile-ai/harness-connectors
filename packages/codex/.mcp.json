@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "skaile": {
+      "command": "node",
+      "args": ["./dist/mcp-server.cjs"],
+      "cwd": ".",
+      "env_vars": ["CODEX_HOME"]
+    }
+  }
+}
