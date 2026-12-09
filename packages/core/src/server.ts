@@ -1,5 +1,5 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import { type CallToolRequest, CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { SkaileClient } from './client.js'
 import { describeEntry, type Inbox, type InboxEntry } from './inbox.js'
 import { callTool, TOOL_DEFINITIONS, type ToolDefinition, type ToolResult } from './tools.js'
@@ -33,6 +33,11 @@ export type ExtraToolHandler = (
   context: { client: SkaileClient; inbox: Inbox },
 ) => Promise<ToolResult>
 
+export type ToolCallInterceptor = (
+  params: CallToolRequest['params'],
+  context: { client: SkaileClient; inbox: Inbox },
+) => ToolResult | undefined
+
 export type McpServerOptions = {
   /** Null when the configuration could not be read; the tools then report `configError`. */
   client: SkaileClient | null
@@ -45,6 +50,7 @@ export type McpServerOptions = {
   instructions?: string
   /** Optional harness-specific extra MCP tools (e.g. Antigravity's `wait_for_skaile_message`). */
   extraTools?: ToolDefinition[]
+  interceptToolCall?: ToolCallInterceptor
   /** Handler for tools declared in `extraTools`. */
   onExtraToolCall?: ExtraToolHandler
 }
@@ -76,6 +82,10 @@ export function createMcpServer(options: McpServerOptions): Server {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (!client) {
       return { content: [{ type: 'text', text: `not_connected: ${options.configError ?? ''}` }], isError: true }
+    }
+    const result = options.interceptToolCall?.(request.params, { client, inbox })
+    if (result !== undefined) {
+      return result
     }
     if (extraNames.has(request.params.name) && options.onExtraToolCall) {
       return options.onExtraToolCall(request.params.name, request.params.arguments, { client, inbox })

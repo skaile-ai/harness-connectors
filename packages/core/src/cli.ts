@@ -65,6 +65,8 @@ export type CliIo = {
   env?: NodeJS.ProcessEnv
   /** Replaced in tests. */
   saveApiUrl?: (url: string | null) => Promise<string | null>
+  /** Terminal guidance for harnesses that do not use the Claude Code slash command. */
+  terminalHints?: { connect: string; restart: string }
 }
 
 const USAGE = `Usage:
@@ -121,8 +123,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
   io.write(
     [
-      USAGE,
-      '',
+      ...(io.terminalHints ? [] : [USAGE, '']),
       'In a terminal:',
       `  node "${io.cliPath}" connect [profile] [--harness <kind>] [--api-url <url>] [--no-bind]  store a token and bind this folder`,
       `  node "${io.cliPath}" bind <profile> [dir] [--harness <kind>]                             bind a folder to a profile`,
@@ -269,7 +270,7 @@ async function runConnect(args: string[], cwd: string, io: CliIo): Promise<numbe
     bindNote = ` Bound ${bound.dir}${scope} to profile "${profile}".`
   }
   io.write(
-    `Stored the Skaile token for profile "${profile}" in ${stored.detail}.${bindNote} In Claude Code, run /skaile:skaile reconnect to connect.\n`,
+    `Stored the Skaile token for profile "${profile}" in ${stored.detail}.${bindNote} ${io.terminalHints?.connect ?? 'In Claude Code, run /skaile:skaile reconnect to connect.'}\n`,
   )
   return 0
 }
@@ -309,7 +310,7 @@ async function runBind(args: string[], cwd: string, io: CliIo): Promise<number> 
   const bound = await bindDirectory(rawDir ?? cwd, profile, io.home, { harnessKind: parsed.harnessKind })
   const scope = bound.harnessKind ? ` (harness "${bound.harnessKind}")` : ''
   io.write(
-    `Bound ${bound.dir}${scope} to Skaile profile "${bound.profile}". Run /skaile:skaile reconnect in that session to connect.\n`,
+    `Bound ${bound.dir}${scope} to Skaile profile "${bound.profile}". ${io.terminalHints?.connect ?? 'Run /skaile:skaile reconnect in that session to connect.'}\n`,
   )
   return 0
 }
@@ -607,7 +608,7 @@ async function runSetApiUrl(args: string[], io: CliIo): Promise<number> {
   )
   io.write(
     saved
-      ? `Saved ${saved} as the Skaile API. The token goes to this host. Restart Claude Code to use it.\n`
+      ? `Saved ${saved} as the Skaile API. The token goes to this host. ${io.terminalHints?.restart ?? 'Restart Claude Code to use it.'}\n`
       : 'Removed the saved Skaile API URL; the plugin uses https://platform-api.skaile.ai again after a restart.\n',
   )
   return 0

@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "skaile",
+            "tool": "skaile_prompt_hook",
+            "input": {
+              "cwd": "${cwd}"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
