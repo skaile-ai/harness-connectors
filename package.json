@@ -9,7 +9,8 @@
     "packages/claude-code",
     "packages/antigravity",
     "packages/cowork",
-    "packages/codex"
+    "packages/codex",
+    "packages/microsoft-copilot"
   ],
   "engines": {
     "node": ">=22"

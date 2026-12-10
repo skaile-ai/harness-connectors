@@ -1,0 +1,23 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.30/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.30",
+  "developer": {
+    "name": "Skaile",
+    "websiteUrl": "https://www.skaile.ai/",
+    "privacyUrl": "https://www.skaile.ai/legal#datenschutz",
+    "termsOfUseUrl": "https://www.skaile.ai/legal#terms"
+  },
+  "name": {
+    "short": "Skaile",
+    "full": "Skaile Agent Messaging"
+  },
+  "description": {
+    "short": "Ask and message linked Skaile agents in Microsoft Copilot.",
+    "full": "Connect your Skaile account to list linked agents, ask questions, and send messages from Microsoft 365 Copilot Chat. Skaile applies your organization's permissions and approvals."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#7300FF"
+}

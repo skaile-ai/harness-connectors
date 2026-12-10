@@ -1,0 +1,57 @@
+{
+  "tools": [
+    {
+      "name": "list_peers",
+      "description": "List the agents linked to the signed-in user's Skaile assistant. Returns names and IDs to use when asking or sending a message.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "annotations": { "readOnlyHint": true }
+    },
+    {
+      "name": "ask_session",
+      "description": "Ask a linked Skaile agent a question. If the answer is pending, it can arrive later in Skaile Home.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peerSessionId": {
+            "type": "string",
+            "description": "The target's sessionId or remoteAgentId from list_peers."
+          },
+          "question": { "type": "string", "description": "The question the user wants to ask." }
+        },
+        "required": ["peerSessionId", "question"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+    },
+    {
+      "name": "send_to_session",
+      "description": "Send a message to a linked Skaile agent without waiting for a reply. Skaile may require the user to approve the message in Skaile Home.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "peerSessionId": {
+            "type": "string",
+            "description": "The target's sessionId or remoteAgentId from list_peers."
+          },
+          "message": { "type": "string", "description": "The message the user wants to send." }
+        },
+        "required": ["peerSessionId", "message"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false }
+    },
+    {
+      "name": "get_operation",
+      "description": "Read the status of an approval or operation in Skaile. Use exactly one identifier returned by Skaile.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "invocationId": { "type": "string", "description": "The invocationId Skaile returned for the approval." },
+          "operationId": { "type": "string", "description": "The operationId Skaile returned for the operation." }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnlyHint": true }
+    }
+  ]
+}

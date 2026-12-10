@@ -4,3 +4,4 @@ coverage/
 .DS_Store
 # dist/ is committed on purpose for packages/claude-code: plugins install from git without a build.
 packages/protocol/dist/
+packages/microsoft-copilot/dist/
