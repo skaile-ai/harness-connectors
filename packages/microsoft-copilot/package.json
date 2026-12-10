@@ -1,0 +1,15 @@
+{
+  "name": "@skaile/microsoft-copilot",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "package": "node package-agent.mjs",
+    "typecheck": "node --check package-agent.mjs",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "fflate": "^0.8.4"
+  }
+}
